@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v1.12.0] - 2026-12-10
+
 ### Changed
 
 - `logging.logSink[].destination.loggingLogBucketRefName` renders `loggingLogBucketRef.external` (`logging.googleapis.com/projects/<project>/locations/<location>/buckets/<bucket>`) instead of a name reference. Config Connector can fail to resolve the name reference (seen on 1.163.0: `unable to resolve missing value: project`). The path comes from the `logging.logBucket` entry, using its `resourceID`, else its `name`. Config Connector no longer waits for the bucket, so wait until it is Ready before the sink.
