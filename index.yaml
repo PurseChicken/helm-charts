@@ -3,6 +3,23 @@ entries:
   cnrm-chart:
   - apiVersion: v2
     appVersion: 0.0.1
+    created: "2026-12-10T18:31:06.594345149Z"
+    description: Deploy Projects and Infrastructure with Config Connector.
+    digest: 6eced6ffb6b67bed7ec1eea4777fe8ae15f22b5059e4e80c622b7b7d859ecb6e
+    keywords:
+    - kubernetes
+    - cnrm
+    - Config Connector
+    - cnrm.cloud.google.com
+    name: cnrm-chart
+    sources:
+    - https://github.com/pursechicken/helm-charts
+    type: application
+    urls:
+    - https://github.com/PurseChicken/helm-charts/releases/download/cnrm-chart-1.10.0/cnrm-chart-1.10.0.tgz
+    version: 1.10.0
+  - apiVersion: v2
+    appVersion: 0.0.1
     created: "2026-11-20T20:39:23.492668309Z"
     description: Deploy Projects and Infrastructure with Config Connector.
     digest: 719ecede0b11de690c3b67d10598e8ef70141d6507a2690e26ae20e8be337126
@@ -1331,4 +1348,4 @@ entries:
     urls:
     - https://github.com/PurseChicken/helm-charts/releases/download/snipeit-3.4.1/snipeit-3.4.1.tgz
     version: 3.4.1
-generated: "2026-11-23T04:44:38.734877225Z"
+generated: "2026-12-10T18:31:06.594470474Z"
