@@ -166,6 +166,30 @@ This directory contains example values files demonstrating different deployment 
 
 ---
 
+### 8. Regional log bucket and views (`08-regional-log-bucket-and-views.yaml`)
+
+**Use Case:** Keep a project's logs in one location, limit who sees what with views, and repoint the `_Default` sink.
+
+**Features:**
+- `logging.logBucket` in the `eu` multi-region with 30-day retention (not locked)
+- `logBucket[].view`: a `standard` view and a `postgres` view, and `existing: true` grants on the built-in `_AllLogs` view (conditional project-level grants)
+- `logging.logView` for a view on a bucket this chart does not create
+- `iamPolicyMember` on views with `members` (one role, several members), plus project-level `roles/logging.fieldAccessor`
+- `logging.logSink` with `resourceID: _Default` pointed at the new bucket
+
+**When to Use:**
+- Moving logs to another location, where the bucket location cannot be changed
+- Giving engineers and partners a filtered view of a bucket
+- Regression testing for these value paths
+
+**Key Patterns Demonstrated:**
+- YAML anchors to declare a member list once and reuse it
+- Restricted fields are a `gcloud` step that the chart cannot express (see the comments in the file)
+- Rollback by pointing the sink back at the global `_Default` bucket
+- Setting the `_Default` sink's `filter` explicitly
+
+---
+
 ## Common Patterns Across Examples
 
 ### Resource Naming
@@ -212,6 +236,12 @@ helm template test-release . -f examples/05-monitoring-routing-and-compute.yaml
 
 # Test example 7 (IAM, Pub/Sub, log sinks, asset feeds)
 helm template test-release . -f examples/07-iam-pubsub-logging-and-assets.yaml
+
+# Test example 8 (regional log bucket, views, _Default sink)
+helm template test-release . -f examples/08-regional-log-bucket-and-views.yaml
+
+# Render tests for the logging, views, and members paths
+tests/run.sh
 ```
 
 ## Customization

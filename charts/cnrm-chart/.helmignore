@@ -24,4 +24,5 @@
 # custom
 images/
 examples/
+tests/
 .bumpversion.cfg

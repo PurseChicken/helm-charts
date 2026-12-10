@@ -379,6 +379,7 @@ requireResourceRef fails instead of falling back to the project.
 {{- else if eq $ref.kind "StorageBucket" }}{{ $api = "storage.cnrm.cloud.google.com/v1beta1" }}
 {{- else if eq $ref.kind "SQLInstance" }}{{ $api = "sql.cnrm.cloud.google.com/v1beta1" }}
 {{- else if eq $ref.kind "LoggingLogBucket" }}{{ $api = "logging.cnrm.cloud.google.com/v1beta1" }}
+{{- else if eq $ref.kind "LoggingLogView" }}{{ $api = "logging.cnrm.cloud.google.com/v1beta1" }}
 {{- else if eq $ref.kind "BigQueryDataset" }}{{ $api = "bigquery.cnrm.cloud.google.com/v1beta1" }}
 {{- end -}}
 {{- end -}}
@@ -474,4 +475,206 @@ spec:
     {{- end }}
     expression: {{ .expression | quote }}
   {{- end }}
+{{- end -}}
+
+{{/*
+IAMPolicyMember list.
+Renders one IAMPolicyMember per entry, each preceded by "---", through
+cnrm-chart.iamPolicyMember. An entry can set members (a list) instead of member.
+That renders one IAMPolicyMember per listed member, named <name>-<sanitized
+member>, and every other field (role, condition, resourceRef, ...) is shared.
+That declares a role once for many members. members cannot be combined with
+member or memberFrom.
+Input: dict with "projectName", "allowResourceDeletion", and "entries" (the list).
+       "defaultResourceRef" and "requireResourceRef" pass through to
+       cnrm-chart.iamPolicyMember.
+*/}}
+{{- define "cnrm-chart.iamPolicyMembers" -}}
+{{- $args := omit . "entries" -}}
+{{- range $entry := .entries }}
+{{- if hasKey $entry "members" }}
+{{- if not $entry.name }}
+{{- fail "cnrm-chart: IAMPolicyMember requires name" }}
+{{- end }}
+{{- if or $entry.member $entry.memberFrom }}
+{{- fail (printf "cnrm-chart: IAMPolicyMember %s accepts members or member/memberFrom, not both" $entry.name) }}
+{{- end }}
+{{- if not $entry.members }}
+{{- fail (printf "cnrm-chart: IAMPolicyMember %s members must not be empty" $entry.name) }}
+{{- end }}
+{{- $seen := dict }}
+{{- range $member := $entry.members }}
+{{- $one := omit $entry "members" }}
+{{- $_ := set $one "member" $member }}
+{{- $_ := set $one "name" (printf "%s-%s" $entry.name (include "cnrm-chart.sanitizeName" $member)) }}
+{{- $k8sName := include "cnrm-chart.resourceName" (dict "projectName" $args.projectName "name" $one.name) }}
+{{- if gt (len $k8sName) 253 }}
+{{- fail (printf "cnrm-chart: IAMPolicyMember %s: the name generated for member %s is longer than 253 characters. List this member as its own entry with a short name" $entry.name $member) }}
+{{- end }}
+{{- if hasKey $seen $k8sName }}
+{{- fail (printf "cnrm-chart: IAMPolicyMember %s: members %s and %s generate the same name %s. List one as its own entry with a different name" $entry.name (get $seen $k8sName) $member $k8sName) }}
+{{- end }}
+{{- $_ := set $seen $k8sName $member }}
+{{- $call := set (omit $args "") "member" $one }}
+---
+{{ include "cnrm-chart.iamPolicyMember" $call }}
+{{- end }}
+{{- else }}
+{{- $call := set (omit $args "") "member" $entry }}
+---
+{{ include "cnrm-chart.iamPolicyMember" $call }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Parent reference for a log view: billingAccountRef, folderRef, organizationRef,
+or projectRef. Renders nothing when none is set, because a LoggingLogView takes
+its parent from bucketRef.
+Input: dict with "label" and any one of "projectRef", "folderRef",
+       "organizationRef", "billingAccountRef" (each external or name).
+*/}}
+{{- define "cnrm-chart.logParent" -}}
+{{- if .billingAccountRef -}}
+{{- if or .projectRef .folderRef .organizationRef -}}
+{{- fail (printf "cnrm-chart: %s accepts only one of projectRef, folderRef, organizationRef, or billingAccountRef" .label) -}}
+{{- end -}}
+{{- if not (or .billingAccountRef.external .billingAccountRef.name) -}}
+{{- fail (printf "cnrm-chart: %s billingAccountRef requires external or name" .label) -}}
+{{- end -}}
+billingAccountRef:
+  {{- if .billingAccountRef.external }}
+  external: {{ .billingAccountRef.external | quote }}
+  {{- else }}
+  name: {{ .billingAccountRef.name }}
+  {{- end }}
+  {{- if .billingAccountRef.namespace }}
+  namespace: {{ .billingAccountRef.namespace }}
+  {{- end }}
+{{- else if or .projectRef .folderRef .organizationRef -}}
+{{- include "cnrm-chart.parentRef" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+GCP resource path of a log bucket declared in logging.logBucket:
+projects/<id>/locations/<location>/buckets/<bucket>, or the organizations/ or
+billingAccounts/ equivalent. The bucket id is resourceID when set, else name.
+Input: dict with "projectName" and "bucket" (the logBucket entry).
+*/}}
+{{- define "cnrm-chart.logBucketPath" -}}
+{{- $parent := printf "projects/%s" .projectName -}}
+{{- if .bucket.billing -}}
+{{- $parent = printf "billingAccounts/%v" .bucket.billing.accountId -}}
+{{- else if .bucket.organization -}}
+{{- $parent = printf "organizations/%v" .bucket.organization.orgId -}}
+{{- else if .bucket.folderRef -}}
+{{- $parent = .bucket.folderRef.external | default (printf "folders/%s" .bucket.folderRef.name) -}}
+{{- else if and .bucket.projectRef .bucket.projectRef.external -}}
+{{- $parent = .bucket.projectRef.external | trimPrefix "projects/" | printf "projects/%s" -}}
+{{- end -}}
+{{- printf "%s/locations/%s/buckets/%s" $parent .bucket.location (.bucket.resourceID | default .bucket.name) -}}
+{{- end -}}
+
+{{/*
+LoggingLogView and the IAMPolicyMembers granted on it. Output starts with "---".
+A view with existing: true is a view Cloud Logging already provides (for example
+_AllLogs, or a view created outside Git). No LoggingLogView is rendered. Config
+Connector cannot grant on a view it does not manage by external name, so each
+grant becomes a project-level IAMPolicyMember with the condition
+resource.name == "<viewPath>", which is how Cloud Logging scopes a project role
+to one view. The bucket has to be in a project.
+Input: dict with
+  "projectName", "allowResourceDeletion" (default for this view),
+  "view" (the values entry: name, description, filter, location, resourceID,
+        existing, customAnnotations, allowResourceDeletion, iamPolicyMember),
+  "bucketLabel" (the bucket name used in Kubernetes names),
+  "bucketRef" (dict: name already resolved to its Kubernetes name, or external;
+        optional namespace and kind),
+  "parent" (optional dict for cnrm-chart.logParent),
+  "viewPath" (required with existing: projects/<id>/locations/<loc>/buckets/<bucket>/views/<view>).
+*/}}
+{{- define "cnrm-chart.logView" -}}
+{{- $projectName := .projectName -}}
+{{- $view := .view -}}
+{{- if not $view.name -}}
+{{- fail "cnrm-chart: log view requires name" -}}
+{{- end -}}
+{{- $deletion := .allowResourceDeletion -}}
+{{- if hasKey $view "allowResourceDeletion" -}}
+{{- $deletion = $view.allowResourceDeletion -}}
+{{- end -}}
+{{- if or (hasKey ($view.customAnnotations | default dict) "cnrm.cloud.google.com/deletion-policy") (hasKey ($view.customAnnotations | default dict) "cnrm.cloud.google.com/project-id") -}}
+{{- fail (printf "cnrm-chart: log view %s customAnnotations cannot set cnrm.cloud.google.com/deletion-policy or cnrm.cloud.google.com/project-id. Use allowResourceDeletion" $view.name) -}}
+{{- end -}}
+{{- /* Built-in bucket and view names start with an underscore, which a Kubernetes name cannot. */ -}}
+{{- $nameKey := printf "%s-%s" (trimPrefix "_" .bucketLabel) (trimPrefix "_" $view.name) -}}
+{{- $grantRef := dict "apiVersion" "logging.cnrm.cloud.google.com/v1beta1" "kind" "LoggingLogView" -}}
+{{- $entries := $view.iamPolicyMember -}}
+{{- if $view.existing -}}
+{{- if or $view.description $view.filter $view.location $view.resourceID $view.customAnnotations -}}
+{{- fail (printf "cnrm-chart: log view %s is existing: true, so it is not managed; remove description, filter, location, resourceID, and customAnnotations" $view.name) -}}
+{{- end -}}
+{{- if not $view.iamPolicyMember -}}
+{{- fail (printf "cnrm-chart: log view %s is existing: true and has no iamPolicyMember, so it renders nothing" $view.name) -}}
+{{- end -}}
+{{- if not .viewPath -}}
+{{- fail (printf "cnrm-chart: log view %s is existing: true and needs the bucket location to build its path" $view.name) -}}
+{{- end -}}
+{{- $viewProject := regexFind "^projects/[^/]+" .viewPath | trimPrefix "projects/" -}}
+{{- if not $viewProject -}}
+{{- fail (printf "cnrm-chart: log view %s is existing: true on %s. Grants on an existing view are project-level conditional grants, so the bucket has to be in a project" $view.name .viewPath) -}}
+{{- end -}}
+{{- $grantRef = dict "kind" "Project" "external" (printf "projects/%s" $viewProject) -}}
+{{- $condition := dict "title" (printf "Log view %s" $view.name) "description" .viewPath "expression" (printf "resource.name == %q" .viewPath) -}}
+{{- $entries = list -}}
+{{- range $view.iamPolicyMember -}}
+{{- if or .condition .resourceRef .external -}}
+{{- fail (printf "cnrm-chart: log view %s is existing: true, so grant %s sets its own condition. Remove condition, resourceRef, and external" $view.name .name) -}}
+{{- end -}}
+{{- $entries = append $entries (set (omit . "") "condition" $condition) -}}
+{{- end -}}
+{{- else -}}
+{{- $_ := set $grantRef "name" $nameKey }}
+---
+apiVersion: logging.cnrm.cloud.google.com/v1beta1
+kind: LoggingLogView
+metadata:
+  annotations:
+    {{- include "cnrm-chart.cnrmAnnotations" (dict "projectName" $projectName "allowResourceDeletion" $deletion) | nindent 4 }}
+    {{- if $view.customAnnotations }}
+    {{- include "cnrm-chart.customAnnotations" (dict "annotations" $view.customAnnotations) | nindent 4 }}
+    {{- end }}
+  name: {{ include "cnrm-chart.resourceName" (dict "projectName" $projectName "name" $nameKey) }}
+spec:
+  resourceID: {{ $view.resourceID | default $view.name | quote }}
+  bucketRef:
+    {{- if .bucketRef.external }}
+    external: {{ .bucketRef.external | quote }}
+    {{- else }}
+    name: {{ .bucketRef.name }}
+    {{- end }}
+    {{- if .bucketRef.namespace }}
+    namespace: {{ .bucketRef.namespace | quote }}
+    {{- end }}
+    {{- if .bucketRef.kind }}
+    kind: {{ .bucketRef.kind | quote }}
+    {{- end }}
+  {{- $parent := include "cnrm-chart.logParent" (merge (dict "label" (printf "log view %s" $view.name)) (.parent | default dict)) }}
+  {{- if $parent }}
+  {{- $parent | nindent 2 }}
+  {{- end }}
+  {{- if $view.description }}
+  description: {{ $view.description | quote }}
+  {{- end }}
+  {{- if $view.filter }}
+  filter: {{ $view.filter | quote }}
+  {{- end }}
+  {{- if $view.location }}
+  location: {{ $view.location | quote }}
+  {{- end }}
+{{- end }}
+{{- if $view.iamPolicyMember }}
+{{- include "cnrm-chart.iamPolicyMembers" (dict "projectName" $projectName "allowResourceDeletion" $deletion "entries" $entries "defaultResourceRef" $grantRef) }}
+{{- end }}
 {{- end -}}

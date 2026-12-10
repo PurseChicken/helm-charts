@@ -601,6 +601,15 @@
 #     # an identity Config Connector reads off another resource. Set one of member
 #     # or memberFrom. allowResourceDeletion on this entry overrides the chart default
 #     # for the account and, unless a member sets its own, for these bindings.
+#     # members (a list) replaces member to grant one role to several members: one
+#     # IAMPolicyMember per entry, named <name>-<sanitized member>. It works the same
+#     # in every iamPolicyMember list in this chart and cannot be combined with
+#     # member or memberFrom.
+#     # - name: log-field-accessor
+#     #   role: roles/logging.fieldAccessor
+#     #   members:
+#     #     - group:unrestricted-logs@example.com
+#     #     - user:jane@example.com
 #     # - name: push-token-creator
 #     #   role: roles/iam.serviceAccountTokenCreator
 #     #   allowResourceDeletion: true
@@ -1121,6 +1130,11 @@
 # # Cloud Logging
 # logging:
 #   # https://cloud.google.com/config-connector/docs/reference/resource-docs/logging/logginglogbucket#project_log_bucket
+#   # name is the Kubernetes name (<projectID>-<name>) and the default GCP bucket
+#   # id, and it is not sanitized, so it has to be a valid Kubernetes name. To
+#   # manage a built-in bucket such as _Default, set resourceID: _Default and use
+#   # a valid name. location cannot be changed after creation. Restricted fields
+#   # are not supported by Config Connector (see the README).
 #   logBucket:
 #     - name: "My-Cool-Bucket"
 #       location: "global"
@@ -1130,10 +1144,73 @@
 #       # omit organization if not configuring. default is project level
 #       # organization:
 #       #   orgId: "1234567890"
+#       # Or a folder, or another project (external or name). Set only one of billing,
+#       # organization, folderRef, and projectRef. Above a project Cloud Logging only
+#       # has the _Default and _Required buckets, so set resourceID to one of them.
+#       # folderRef:
+#       #   external: folders/8675309
+#       # projectRef:
+#       #   external: projects/other-project
 #       # Optional
 #       description: "My Bucket"
-#       locked: "false"
+#       locked: "false"   # Locking is irreversible. Leave it unset unless the retention policy is final.
 #       retentionDays: 60
+#       # enableAnalytics: true   # Log Analytics. Cannot be disabled once enabled.
+#       # resourceID: _Default    # GCP bucket id when it differs from name
+#       # allowResourceDeletion: true   # overrides the chart default for the bucket and its views
+#       # customAnnotations: {}
+#       # Log views on this bucket. A view takes this bucket as its bucketRef and
+#       # inherits its parent and deletion policy. See logView for the fields.
+#       # view:
+#       #   - name: standard
+#       #     filter: NOT LOG_ID("cloudsql.googleapis.com/postgres.log")
+#       #     iamPolicyMember:
+#       #       - name: standard-view-accessor
+#       #         role: roles/logging.viewAccessor
+#       #         members:
+#       #           - domain:example.com
+#       #   # A view Cloud Logging already provides (_AllLogs). No LoggingLogView is
+#       #   # rendered. Each grant becomes a project-level IAMPolicyMember limited to
+#       #   # that view by a condition (see the README), so do not set condition or
+#       #   # resourceRef. The bucket must be in a project.
+#       #   - name: _AllLogs
+#       #     existing: true
+#       #     iamPolicyMember:
+#       #       - name: all-logs-view-accessor
+#       #         role: roles/logging.viewAccessor
+#       #         member: group:unrestricted-logs@example.com
+#   # Log views: https://cloud.google.com/config-connector/docs/reference/resource-docs/logging/logginglogview
+#   # A view limits which log entries of a bucket someone can read. Grant
+#   # roles/logging.viewAccessor on it through iamPolicyMember, which defaults
+#   # resourceRef to the view. The Kubernetes name is <projectID>-<bucket>-<view>.
+#   # Declare views under logBucket[].view when this chart creates the bucket.
+#   # logView is for a bucket this chart does not create, or one in another place.
+#   # Grants on a managed view need Config Connector v1.161.0 or later and do not
+#   # support condition. Reference a managed view by name, not external.
+#   # logView:
+#   #   - name: gke
+#   #     # Set one of bucketRefName and bucketRef.
+#   #     # bucketRefName is a logBucket in this chart (project-prefixed, not sanitized).
+#   #     bucketRefName: My-Cool-Bucket
+#   #     # bucketRef: for a bucket this chart does not create.
+#   #     #   external: projects/my-project/locations/global/buckets/_Default
+#   #     #   name: a LoggingLogBucket in this chart (project-prefixed)
+#   #     #   namespace, kind: passed through
+#   #     description: Kubernetes container logs
+#   #     filter: resource.type = "k8s_container"
+#   #     # resourceID: gke
+#   #     # location: global     # normally taken from the bucket
+#   #     # Parent. The view takes it from the bucket when none is set. One of:
+#   #     # projectRef, folderRef, organizationRef, billingAccountRef (external or name).
+#   #     # existing: true is for a view that already exists. See logBucket[].view.
+#   #     # existing: true
+#   #     # allowResourceDeletion: true
+#   #     # customAnnotations: {}
+#   #     iamPolicyMember:
+#   #       - name: gke-view-accessor
+#   #         role: roles/logging.viewAccessor
+#   #         members:
+#   #           - domain:example.com
 #   # https://docs.cloud.google.com/config-connector/docs/reference/resource-docs/logging/logginglogmetric
 #   logMetric:
 #     - name: my-test-logmetric
@@ -1150,6 +1227,11 @@
 #       # Optional. The reference to the Log Bucket that owns the Log Metric.
 #       # loggingLogBucketRef:
 #       #   external: "mybucket"
+#       # Or a logBucket in this chart, which has to be in this project. Config Connector
+#       # only supports the external form here, so the chart builds
+#       # projects/<projectID>/locations/<location>/buckets/<bucket> from logBucket.
+#       # Not with loggingLogBucketRef.
+#       # loggingLogBucketRefName: "My-Cool-Bucket"
 #       # Optional. The metric descriptor associated with the logs-based metric.
 #       metricDescriptor:
 #         # Optional Displayname
@@ -1202,6 +1284,10 @@
 #   # writerIdentity grants the sink's status.writerIdentity. When the
 #   # destination is a Pub/Sub topic or log bucket and resourceRef is omitted, the
 #   # grant targets that destination. Log bucket names are not sanitized.
+#   # resourceID: _Default acquires the sink Cloud Logging creates in every project,
+#   # to repoint it at another bucket. Set filter and exclusions to its current
+#   # values, because a sink with no filter routes every log entry. See the README
+#   # and example 08 for uniqueWriterIdentity and rollback.
 #   logSink:
 #     - name: example-activity
 #       # resourceID: example-activity

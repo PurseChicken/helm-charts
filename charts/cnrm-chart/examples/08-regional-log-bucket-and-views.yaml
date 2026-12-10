@@ -1,0 +1,130 @@
+# ============================================================================
+# Example 8: Regional log bucket, filtered log views, and a repointed _Default sink
+# ============================================================================
+# Self-contained sample for keeping a project's new logs in one location:
+#   - LoggingLogBucket in the "eu" multi-region with 30-day retention (not locked)
+#   - LoggingLogView "standard" and "postgres", declared under the bucket
+#   - IAMPolicyMember grants on a view, one role for several members
+#   - Grants on _AllLogs, a view Cloud Logging creates in every bucket
+#   - LoggingLogSink that acquires the _Default sink and points it at the bucket
+#   - Project-level roles/logging.fieldAccessor for unrestricted readers
+#
+# What this chart cannot express:
+#   - Restricted fields. LoggingLogBucket has no field for them. Set them with
+#     gcloud, when the bucket is created or later. The chart does not touch
+#     them. An update replaces the whole list, so relist every field:
+#       gcloud logging buckets create eu-logs --location=eu \
+#         --retention-days=30 --restricted-fields=<field>,<field> \
+#         --project=<project>
+#       gcloud logging buckets update eu-logs --location=eu \
+#         --restricted-fields=<field>,<field> --project=<project>
+#     A bucket with restricted fields cannot be queried in Observability
+#     Analytics, and a linked BigQuery dataset ignores them.
+#   - Moving data. Bucket location cannot be changed, so a new bucket is the
+#     only way to move new logs. Logs already in the global _Default bucket stay
+#     there until their retention ends, and _Required (Admin Activity, System
+#     Event, Access Transparency) stays in "global".
+#
+# Order of changes, to keep log access during the switch: apply the bucket,
+# views, and grants first. Then apply the _Default sink. To roll back, point the
+# sink's destination at the global _Default bucket (see the end of this file).
+#
+# Grants on a view this chart manages need a Config Connector release with
+# IAMPolicyMember support for LoggingLogView (v1.161.0 or later). Grants on an
+# existing view are project-level conditional grants and need no such support.
+#
+# Names, domains, and accounts are placeholders. The consumer chart supplies the
+# real values.
+# ============================================================================
+
+projectName: "ex08-sample"
+createOrManageProject: false
+allowResourceDeletion: false
+
+apis:
+  - name: logging.googleapis.com
+
+# Declared once, reused by the grants below (YAML anchors).
+x-readers: &readers
+  - domain:example.com
+  - serviceAccount:reader@partner-project.iam.gserviceaccount.com
+
+iam:
+  # Entries without a name only add bindings. members renders one
+  # IAMPolicyMember per member.
+  - iamPolicyMember:
+      - name: log-field-accessor
+        role: roles/logging.fieldAccessor
+        members:
+          - group:unrestricted-logs@example.com
+
+logging:
+  logBucket:
+    - name: eu-logs
+      location: eu
+      description: Production logs kept in the EU
+      retentionDays: 30
+      # Never set locked: true unless the retention policy is final. A locked
+      # bucket cannot be unlocked.
+      view:
+        # Hides postgres and Data Access audit logs.
+        - name: standard
+          description: Everything except postgres.log and Data Access audit logs
+          filter: NOT LOG_ID("cloudsql.googleapis.com/postgres.log") AND NOT LOG_ID("cloudaudit.googleapis.com/data_access")
+          iamPolicyMember:
+            - name: standard-view-accessor
+              role: roles/logging.viewAccessor
+              members: *readers
+        # Database debugging on request. Add grants here when someone needs it.
+        - name: postgres
+          description: Postgres logs only
+          filter: LOG_ID("cloudsql.googleapis.com/postgres.log")
+        # Built in to every bucket (and deletable, so it may be missing).
+        # existing: true renders no LoggingLogView. Config Connector cannot grant
+        # on a view it does not manage, so each grant is a project-level
+        # roles/logging.viewAccessor with the condition
+        #   resource.name == "projects/ex08-sample/locations/eu/buckets/eu-logs/views/_AllLogs"
+        # Google allows 20 conditional bindings per role and principal.
+        - name: _AllLogs
+          existing: true
+          iamPolicyMember:
+            - name: all-logs-view-accessor
+              role: roles/logging.viewAccessor
+              members:
+                - group:unrestricted-logs@example.com
+
+  # A view on a bucket this chart does not create. bucketRef.external is the
+  # bucket's path. A bucket declared in logging.logBucket uses bucketRefName.
+  logView:
+    - name: gke
+      description: Kubernetes container logs in a bucket managed elsewhere
+      filter: resource.type = "k8s_container"
+      bucketRef:
+        external: projects/ex08-sample/locations/us-central1/buckets/ops-logs
+      iamPolicyMember:
+        - name: gke-view-accessor
+          role: roles/logging.viewAccessor
+          members: *readers
+
+  logSink:
+    # Acquires the sink Cloud Logging creates in every project and points it at
+    # the new bucket. resourceID must be _Default. Set filter (and exclusions,
+    # if the sink has any) to what "gcloud logging sinks describe _Default"
+    # returns today. A sink with no filter routes every log entry, and the
+    # default filter drops some audit logs.
+    # Check "gcloud logging sinks describe _Default --format='value(writerIdentity)'".
+    # If it is not serviceAccount:cloud-logs@system.gserviceaccount.com, add
+    # uniqueWriterIdentity: true. Cloud Logging rejects a change from true to false.
+    - name: default-sink
+      resourceID: _Default
+      description: Default sink, routed to the EU bucket
+      filter: NOT LOG_ID("cloudaudit.googleapis.com/activity") AND NOT LOG_ID("externalaudit.googleapis.com/activity") AND NOT LOG_ID("cloudaudit.googleapis.com/system_event") AND NOT LOG_ID("externalaudit.googleapis.com/system_event") AND NOT LOG_ID("cloudaudit.googleapis.com/access_transparency") AND NOT LOG_ID("externalaudit.googleapis.com/access_transparency")
+      destination:
+        loggingLogBucketRefName: eu-logs
+
+  # Rollback: swap the destination above for
+  #   destination:
+  #     loggingLogBucketRef:
+  #       external: projects/ex08-sample/locations/global/buckets/_Default
+  # If Config Connector reports a destination diff, use the full
+  # logging.googleapis.com/projects/... form. Try the rollback in dev first.

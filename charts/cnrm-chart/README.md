@@ -66,6 +66,7 @@ Before using this chart, ensure you have:
 - Cloud Monitoring
 - Cloud SQL
 - Logging Buckets
+- Log Views (with IAM grants)
 - Log Sinks
 - Asset Feeds
 - Security Policies
@@ -139,6 +140,7 @@ The chart includes example values files demonstrating different deployment scena
 - **[Shared VPC Service Project](./examples/03-shared-vpc-service-project.yaml)** - Service project using Shared VPC from a host project
 - **[Complete Infrastructure](./examples/04-complete-infrastructure.yaml)** - Comprehensive reference implementation with all major features
 - **[IAM, Pub/Sub, logging, and asset feeds](./examples/07-iam-pubsub-logging-and-assets.yaml)** - Custom roles, workload identity, Pub/Sub push, log sinks, and asset feeds
+- **[Regional log bucket and views](./examples/08-regional-log-bucket-and-views.yaml)** - Log bucket with retention, filtered views and their IAM grants, and a repointed `_Default` sink
 
 See the [examples README](./examples/README.md) for detailed documentation on each example, use cases, and patterns demonstrated.
 
@@ -148,6 +150,12 @@ Validate example configurations before deploying:
 
 ```console
 $ helm template my-release . -f examples/01-simple-dev-environment.yaml
+```
+
+Run the render tests (needs only `helm`):
+
+```console
+$ tests/run.sh
 ```
 
 ## Configuration
@@ -161,7 +169,7 @@ The [values.yaml](./values.yaml) file contains all configurable options with det
 - **IAM** - Service accounts, custom roles, workload identity pools, and policy bindings
 - **Pub/Sub** - Topics and subscriptions, including push, dead letter, and IAM
 - **DNS** - Managed zones and record sets
-- **Monitoring & Logging** - Alert policies, log buckets, log sinks, and asset feeds
+- **Monitoring & Logging** - Alert policies, log buckets, log views, log sinks, and asset feeds
 - **Security** - Firewall rules, security policies, SSL policies
 
 ## Important Notes
@@ -184,6 +192,15 @@ The [values.yaml](./values.yaml) file contains all configurable options with det
 - You can enable deletion by setting `allowResourceDeletion: true` in your values
 - Custom roles, workload identity pools and providers, service identities, Pub/Sub, log sinks, asset feeds, and IAM entries can set `allowResourceDeletion` on that block. That overrides the chart value for those objects only
 - ⚠️ **CAUTION**: Enabling deletion means resources will be permanently deleted in GCP when removed from Config Connector
+
+### Log buckets, views, and the `_Default` sink
+
+- Bucket location cannot be changed. To move new logs to another location (global to eu, for example), create a bucket there and repoint the `_Default` sink at it with `logging.logSink` (`resourceID: _Default`, `destination.loggingLogBucketRefName`). Logs already in the old bucket stay there until retention ends, and `_Required` stays in `global`.
+- Set the `_Default` sink's `filter` (and any `exclusions`) explicitly to what `gcloud logging sinks describe _Default` returns: a sink with no filter routes every log entry. If its `writerIdentity` is not `cloud-logs@system.gserviceaccount.com`, set `uniqueWriterIdentity: true`, because Cloud Logging rejects a change from true to false. To roll back, point the sink's `loggingLogBucketRef.external` at the global `_Default` bucket, and try that in dev first.
+- Views are declared under `logging.logBucket[].view`, or in `logging.logView` for a bucket this chart does not create. `iamPolicyMember` on a view grants on it (typically `roles/logging.viewAccessor`), and `members` grants one role to several members. Grants on a managed view need Config Connector v1.161.0 or later.
+- `existing: true` is for a view Cloud Logging already provides, such as `_AllLogs`. Config Connector cannot grant on a view it does not manage, so each grant renders as a project-level `IAMPolicyMember` with the condition `resource.name == "<view path>"`. Google allows 20 conditional bindings per role and principal.
+- Restricted fields are not part of the `LoggingLogBucket` resource. Set them with `gcloud logging buckets create|update --restricted-fields=...` (an update replaces the whole list). The chart leaves them alone. A bucket with restricted fields cannot be queried in Observability Analytics, and a linked BigQuery dataset ignores them.
+- Do not set `locked: true` on a bucket until its retention policy is final. Locking cannot be undone.
 
 ### Testing & Compatibility
 

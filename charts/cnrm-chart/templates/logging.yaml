@@ -4,6 +4,7 @@
 {{- with .Values.logging }}
 {{- if .logMetric }}
 {{- range .logMetric }}
+{{- $metric := . }}
 ---
 apiVersion: logging.cnrm.cloud.google.com/v1beta1
 kind: LoggingLogMetric
@@ -28,7 +29,24 @@ spec:
     {{ $key }}: {{ $value | quote }}
     {{- end }}
   {{- end }}
-  {{- if .loggingLogBucketRef }}
+  {{- if and .loggingLogBucketRefName .loggingLogBucketRef }}
+  {{- fail (printf "cnrm-chart: log metric %s accepts loggingLogBucketRefName or loggingLogBucketRef, not both" .name) }}
+  {{- end }}
+  {{- if .loggingLogBucketRefName }}
+  {{- /* LoggingLogMetric supports only the external form of loggingLogBucketRef, so build the path from logging.logBucket. */}}
+  {{- $metricBucket := dict }}
+  {{- range $.Values.logging.logBucket }}
+  {{- if eq .name $metric.loggingLogBucketRefName }}{{ $_ := set $metricBucket "bucket" . }}{{ end }}
+  {{- end }}
+  {{- if not $metricBucket.bucket }}
+  {{- fail (printf "cnrm-chart: log metric %s loggingLogBucketRefName %s is not in logging.logBucket. Use loggingLogBucketRef.external" $metric.name $metric.loggingLogBucketRefName) }}
+  {{- end }}
+  {{- if or $metricBucket.bucket.billing $metricBucket.bucket.organization $metricBucket.bucket.folderRef }}
+  {{- fail (printf "cnrm-chart: log metric %s: a log metric can only use a log bucket in a project" $metric.name) }}
+  {{- end }}
+  loggingLogBucketRef:
+    external: {{ include "cnrm-chart.logBucketPath" (dict "projectName" $projectName "bucket" $metricBucket.bucket) | quote }}
+  {{- else if .loggingLogBucketRef }}
   loggingLogBucketRef:
     {{- with .loggingLogBucketRef }}
     {{- if .external }}
@@ -99,35 +117,135 @@ spec:
 {{- end }}
 {{- if .logBucket }}
 {{- range .logBucket }}
+{{- if not .name }}
+{{- fail "cnrm-chart: logging.logBucket requires name" }}
+{{- end }}
+{{- if not .location }}
+{{- fail (printf "cnrm-chart: log bucket %s requires location" .name) }}
+{{- end }}
+{{- $bucket := . }}
+{{- if and (or .folderRef .projectRef) (or .billing .organization) }}
+{{- fail (printf "cnrm-chart: log bucket %s accepts only one of billing, organization, folderRef, or projectRef" .name) }}
+{{- end }}
+{{- if and .folderRef .projectRef }}
+{{- fail (printf "cnrm-chart: log bucket %s accepts only one of billing, organization, folderRef, or projectRef" .name) }}
+{{- end }}
+{{- /* Above the project, Cloud Logging only has the _Default and _Required buckets. */}}
+{{- if and (or .billing .organization .folderRef) (not (has (.resourceID | default .name) (list "_Default" "_Required"))) }}
+{{- fail (printf "cnrm-chart: log bucket %s is not in a project, so its resourceID has to be _Default or _Required" .name) }}
+{{- end }}
+{{- if or (hasKey (.customAnnotations | default dict) "cnrm.cloud.google.com/deletion-policy") (hasKey (.customAnnotations | default dict) "cnrm.cloud.google.com/project-id") }}
+{{- fail (printf "cnrm-chart: log bucket %s customAnnotations cannot set cnrm.cloud.google.com/deletion-policy or cnrm.cloud.google.com/project-id. Use allowResourceDeletion" .name) }}
+{{- end }}
+{{- $deletion := $allowResourceDeletion }}
+{{- if hasKey . "allowResourceDeletion" }}
+{{- $deletion = .allowResourceDeletion }}
+{{- end }}
 ---
 apiVersion: logging.cnrm.cloud.google.com/v1beta1
 kind: LoggingLogBucket
 metadata:
   annotations:
-    {{- include "cnrm-chart.cnrmAnnotations" (dict "projectName" $projectName "allowResourceDeletion" $allowResourceDeletion) | nindent 4 }}
+    {{- include "cnrm-chart.cnrmAnnotations" (dict "projectName" $projectName "allowResourceDeletion" $deletion) | nindent 4 }}
+    {{- if .customAnnotations }}
+    {{- include "cnrm-chart.customAnnotations" (dict "annotations" .customAnnotations) | nindent 4 }}
+    {{- end }}
   name: {{ $projectName }}-{{ .name }}
 spec:
-  resourceID: {{ .name }}
+  resourceID: {{ .resourceID | default .name }}
   {{- if .billing }}
   billingAccountRef:
     external: {{ .billing.accountId }}
   {{- else if .organization }}
   organizationRef:
     external: organizations/{{ .organization.orgId }}
+  {{- else if or .folderRef .projectRef }}
+  {{- include "cnrm-chart.logParent" (dict "label" (printf "log bucket %s" .name) "projectRef" .projectRef "folderRef" .folderRef) | nindent 2 }}
   {{- else }}
   projectRef:
     external: projects/{{ $projectName }}
   {{- end }}
   location: {{ .location }}
   {{- if .description }}
-  description: {{ .description }}
+  description: {{ .description | quote }}
   {{- end }}
   {{- if .locked }}
   locked: {{ .locked }}
   {{- end }}
+  {{- if hasKey . "enableAnalytics" }}
+  enableAnalytics: {{ .enableAnalytics }}
+  {{- end }}
   {{- if .retentionDays }}
   retentionDays: {{ .retentionDays }}
   {{- end }}
+{{- /* Views nested under a bucket take the bucket as bucketRef and inherit its parent and deletion policy. */}}
+{{- if .view }}
+{{- $parent := dict }}
+{{- if .billing }}
+{{- $_ := set $parent "billingAccountRef" (dict "external" .billing.accountId) }}
+{{- else if .organization }}
+{{- $_ := set $parent "organizationRef" (dict "external" (printf "organizations/%v" .organization.orgId)) }}
+{{- else if .folderRef }}
+{{- $_ := set $parent "folderRef" .folderRef }}
+{{- else if .projectRef }}
+{{- $_ := set $parent "projectRef" .projectRef }}
+{{- end }}
+{{- range .view }}
+{{- include "cnrm-chart.logView" (dict "projectName" $projectName "allowResourceDeletion" $deletion "view" . "bucketLabel" $bucket.name "bucketRef" (dict "name" (printf "%s-%s" $projectName $bucket.name)) "parent" $parent "viewPath" (printf "%s/views/%s" (include "cnrm-chart.logBucketPath" (dict "projectName" $projectName "bucket" $bucket)) .name)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if .logView }}
+{{- range .logView }}
+{{- if not .name }}
+{{- fail "cnrm-chart: logging.logView requires name" }}
+{{- end }}
+{{- if and .bucketRefName .bucketRef }}
+{{- fail (printf "cnrm-chart: log view %s accepts bucketRefName or bucketRef, not both" .name) }}
+{{- end }}
+{{- if not (or .bucketRefName .bucketRef) }}
+{{- fail (printf "cnrm-chart: log view %s requires bucketRefName or bucketRef" .name) }}
+{{- end }}
+{{- if and .bucketRef (not (or .bucketRef.external .bucketRef.name)) }}
+{{- fail (printf "cnrm-chart: log view %s bucketRef requires external or name" .name) }}
+{{- end }}
+{{- $view := . }}
+{{- /* bucketLabel names the bucket in the view's Kubernetes name. */}}
+{{- $bucketLabel := "" }}
+{{- $bucketRef := dict }}
+{{- $viewPath := "" }}
+{{- if .bucketRefName }}
+{{- $bucketLabel = .bucketRefName }}
+{{- $_ := set $bucketRef "name" (printf "%s-%s" $projectName .bucketRefName) }}
+{{- else if .bucketRef.external }}
+{{- $bucketLabel = regexReplaceAll ".*/" .bucketRef.external "" }}
+{{- $_ := set $bucketRef "external" .bucketRef.external }}
+{{- $viewPath = printf "%s/views/%s" (trimSuffix "/" .bucketRef.external) .name }}
+{{- else }}
+{{- $bucketLabel = .bucketRef.name }}
+{{- $_ := set $bucketRef "name" (printf "%s-%s" $projectName .bucketRef.name) }}
+{{- end }}
+{{- if .bucketRef }}
+{{- if .bucketRef.namespace }}{{ $_ := set $bucketRef "namespace" .bucketRef.namespace }}{{ end }}
+{{- if .bucketRef.kind }}{{ $_ := set $bucketRef "kind" .bucketRef.kind }}{{ end }}
+{{- end }}
+{{- if and .existing (not $viewPath) }}
+{{- /* Look the bucket up in logging.logBucket to build the path of the existing view. */}}
+{{- if and .bucketRef .bucketRef.namespace }}
+{{- fail (printf "cnrm-chart: log view %s is existing: true with bucketRef.namespace, so the bucket may not be in this chart. Use bucketRef.external to name its path" .name) }}
+{{- end }}
+{{- range $.Values.logging.logBucket }}
+{{- if eq .name $bucketLabel }}
+{{- $viewPath = printf "%s/views/%s" (include "cnrm-chart.logBucketPath" (dict "projectName" $projectName "bucket" .)) $view.name }}
+{{- end }}
+{{- end }}
+{{- if not $viewPath }}
+{{- fail (printf "cnrm-chart: log view %s is existing: true, but bucket %s is not in logging.logBucket. Use bucketRef.external to name its path" .name $bucketLabel) }}
+{{- end }}
+{{- end }}
+{{- $parent := dict "projectRef" .projectRef "folderRef" .folderRef "organizationRef" .organizationRef "billingAccountRef" .billingAccountRef }}
+{{- include "cnrm-chart.logView" (dict "projectName" $projectName "allowResourceDeletion" $allowResourceDeletion "view" . "bucketLabel" $bucketLabel "bucketRef" $bucketRef "parent" $parent "viewPath" $viewPath) }}
 {{- end }}
 {{- end }}
 {{- if .logSink }}

@@ -68,6 +68,12 @@ jobs:
             done
           fi
 
+      - name: Run Chart Render Tests
+        run: |
+          if [ -f "charts/${{ matrix.chart }}/tests/run.sh" ]; then
+            bash "charts/${{ matrix.chart }}/tests/run.sh"
+          fi
+
       - name: Validate Chart Schema
         run: |
           helm template test-release charts/${{ matrix.chart }} | kubectl apply --dry-run=client -f - || true

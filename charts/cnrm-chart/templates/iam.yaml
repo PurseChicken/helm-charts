@@ -25,10 +25,7 @@ spec:
   resourceID: {{ .name }}
 {{- end }}
 {{- if .iamPolicyMember }}
-{{- range .iamPolicyMember }}
----
-{{ include "cnrm-chart.iamPolicyMember" (dict "projectName" $projectName "allowResourceDeletion" $deletion "member" .) }}
-{{- end }}
+{{- include "cnrm-chart.iamPolicyMembers" (dict "projectName" $projectName "allowResourceDeletion" $deletion "entries" .iamPolicyMember) }}
 {{- end }}
 {{- if .iamPolicy }}
 {{- $saName := .name }}

@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `logging.logBucket[].view` and `logging.logView`: [`LoggingLogView`](https://cloud.google.com/config-connector/docs/reference/resource-docs/logging/logginglogview). Views declared under a bucket take it as `bucketRef` and inherit its parent and deletion policy. `logView` covers a bucket this chart does not create (`bucketRefName`, or `bucketRef` with `external` or `name`) and accepts `projectRef`, `folderRef`, `organizationRef`, or `billingAccountRef`. The Kubernetes name is `<projectID>-<bucket>-<view>`.
+- `iamPolicyMember` on a view grants on that view by default, including `roles/logging.viewAccessor`. `resourceRef` with `kind: LoggingLogView` now defaults its `apiVersion`. Grants on a managed view need a Config Connector release with `IAMPolicyMember` support for `LoggingLogView` (v1.161.0 or later, [k8s-config-connector #14804](https://github.com/GoogleCloudPlatform/k8s-config-connector/pull/14804)).
+- `existing: true` on a view, for one Cloud Logging already provides (`_AllLogs`) or one created outside Git. No `LoggingLogView` is rendered. Config Connector cannot grant on a view it does not manage, so each grant is a project-level `IAMPolicyMember` with the condition `resource.name == "<view path>"`.
+- `members` on every `iamPolicyMember` entry (`iam`, `pubsub`, and views): grants one role to a list of members, rendering one `IAMPolicyMember` named `<name>-<sanitized member>`. Entries with `member` or `memberFrom` render as before.
+- `logging.logBucket[]`: `folderRef` and `projectRef` parents, `enableAnalytics`, `resourceID` (for a built-in bucket such as `_Default` whose name is not a valid Kubernetes name), `allowResourceDeletion`, and `customAnnotations`. `name` and `location` are now validated, and a bucket above a project (`billing`, `organization`, `folderRef`) must have `resourceID` `_Default` or `_Required`, the only buckets Cloud Logging has there.
+- `logging.logMetric[].loggingLogBucketRefName`: a `logBucket` in this chart. Config Connector only supports the `external` form of `loggingLogBucketRef` on a metric, so the chart renders `projects/<projectID>/locations/<location>/buckets/<bucket>` from `logBucket`, and rejects a bucket that is not in a project.
+- Docs for the `_Default` sink and restricted fields. A `logSink` with `resourceID: _Default` repoints the sink, so set `filter` and any `exclusions` to its current values (a sink with no filter routes every log entry), and `uniqueWriterIdentity: true` if its writer is not `cloud-logs@system.gserviceaccount.com`. Restricted fields have no Config Connector field: set them with `gcloud logging buckets create|update --restricted-fields=...`.
+- `examples/08-regional-log-bucket-and-views.yaml`: an `eu` bucket with retention, `standard` and `postgres` views, grants, and a `_Default` sink repointed at the bucket.
+- `tests/run.sh`: render tests for the logging, views, and `members` paths. CI runs it.
+
+### Fixed
+
+- `logging.logBucket[].description` is quoted, so a value with `:` or `#` no longer renders invalid YAML.
+
 ## [v1.9.0] - 2026-11-20
 
 ### Added
