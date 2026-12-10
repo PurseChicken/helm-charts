@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v1.10.0] - 2026-12-10
+
 ### Added
 
 - `logging.logBucket[].view` and `logging.logView`: [`LoggingLogView`](https://cloud.google.com/config-connector/docs/reference/resource-docs/logging/logginglogview). Views declared under a bucket take it as `bucketRef` and inherit its parent and deletion policy. `logView` covers a bucket this chart does not create (`bucketRefName`, or `bucketRef` with `external` or `name`) and accepts `projectRef`, `folderRef`, `organizationRef`, or `billingAccountRef`. The Kubernetes name is `<projectID>-<bucket>-<view>`.
