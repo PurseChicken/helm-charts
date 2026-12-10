@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v1.11.0] - 2026-12-10
+
 ### Added
 
 - `orgPolicy`: [`OrgPolicyPolicy`](https://cloud.google.com/config-connector/docs/reference/resource-docs/orgpolicy/orgpolicypolicy). Every field of the resource is available: `spec` and `dryRunSpec` (`inheritFromParent`, `reset`, `rules[]` with `values`, `allowAll`, `denyAll`, `enforce`, `condition`, and `parameters`) and a `projectRef`, `folderRef`, or `organizationRef` parent, which defaults to the chart's project (the bare project ID). `constraint` is the policy name in Google Cloud and accepts a `constraints/` prefix. `name`, `resourceID`, `customAnnotations`, and `allowResourceDeletion` follow the other resources. Unknown fields, wrong types, and a rule that sets more than one of `values`, `allowAll`, `denyAll`, and `enforce` fail the render. Config Connector replaces the whole policy at the parent, and `inheritFromParent` is not defaulted. See the README before using it on a project that already has a policy.
