@@ -25,16 +25,15 @@
 #     there until their retention ends, and _Required (Admin Activity, System
 #     Event, Access Transparency) stays in "global".
 #
-# Order of changes, to keep log access during the switch: apply the bucket,
-# views, and grants first. Then apply the _Default sink. To roll back, point the
-# sink's destination at the global _Default bucket (see the end of this file).
+# Order of changes: apply the bucket, views, and grants first and wait until the
+# bucket is Ready, then apply the _Default sink. Config Connector does not wait
+# for the bucket, because the sink's destination is a string.
 #
 # Grants on a view this chart manages need a Config Connector release with
 # IAMPolicyMember support for LoggingLogView (v1.161.0 or later). Grants on an
 # existing view are project-level conditional grants and need no such support.
 #
-# Names, domains, and accounts are placeholders. The consumer chart supplies the
-# real values.
+# Names, domains, and accounts are placeholders. Replace them with your own.
 # ============================================================================
 
 projectName: "ex08-sample"
@@ -115,6 +114,7 @@ logging:
     # Check "gcloud logging sinks describe _Default --format='value(writerIdentity)'".
     # If it is not serviceAccount:cloud-logs@system.gserviceaccount.com, add
     # uniqueWriterIdentity: true. Cloud Logging rejects a change from true to false.
+    # loggingLogBucketRefName is a logging.logBucket name, as written there.
     - name: default-sink
       resourceID: _Default
       description: Default sink, routed to the EU bucket
@@ -122,9 +122,9 @@ logging:
       destination:
         loggingLogBucketRefName: eu-logs
 
-  # Rollback: swap the destination above for
+  # Rollback: point the sink back at the built-in _Default bucket by replacing
+  # the destination above with
   #   destination:
   #     loggingLogBucketRef:
-  #       external: projects/ex08-sample/locations/global/buckets/_Default
-  # If Config Connector reports a destination diff, use the full
-  # logging.googleapis.com/projects/... form. Try the rollback in dev first.
+  #       external: logging.googleapis.com/projects/ex08-sample/locations/global/buckets/_Default
+  # The logging.googleapis.com/ prefix is added if it is missing.

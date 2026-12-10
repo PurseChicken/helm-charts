@@ -623,6 +623,42 @@ Input: dict with "projectName" and "bucket" (the logBucket entry).
 {{- end -}}
 
 {{/*
+logBucketPath for a resource that needs the bucket in a project (a log metric or a
+log sink). Fails for a bucket under a billing account, organization, or folder, and for
+a projectRef.name other than this project, whose project ID the chart cannot know.
+Input: dict with "projectName", "bucket" (the logBucket entry), "kind" (for example
+"log sink"), and "name" (of the metric or sink).
+*/}}
+{{- define "cnrm-chart.logBucketProjectPath" -}}
+{{- if or .bucket.billing .bucket.organization .bucket.folderRef -}}
+{{- fail (printf "cnrm-chart: %s %s: a %s can only use a log bucket in a project" .kind .name .kind) -}}
+{{- end -}}
+{{- if and .bucket.projectRef (not .bucket.projectRef.external) (ne (.bucket.projectRef.name | default "" | toString) .projectName) -}}
+{{- fail (printf "cnrm-chart: %s %s: log bucket %s sets projectRef.name %s, so the chart cannot tell which project it is in. Set projectRef.external on the bucket to the project ID, or use loggingLogBucketRef.external" .kind .name .bucket.name (.bucket.projectRef.name | default "" | toString)) -}}
+{{- end -}}
+{{- include "cnrm-chart.logBucketPath" (dict "projectName" .projectName "bucket" .bucket) -}}
+{{- end -}}
+
+{{/*
+A log sink's bucket destination:
+logging.googleapis.com/projects/<id>/locations/<location>/buckets/<bucket>. The API
+rejects it without the service prefix ("unknown service name: projects"), although the
+CRD describes the form without it, so the bare projects/... form gets the prefix.
+Anything else fails.
+Input: dict with "sink" (the sink name) and "external".
+*/}}
+{{- define "cnrm-chart.logSinkBucketExternal" -}}
+{{- $e := toString .external -}}
+{{- if hasPrefix "logging.googleapis.com/" $e -}}
+{{- $e -}}
+{{- else if regexMatch "^projects/[^/]+/locations/[^/]+/buckets/[^/]+$" $e -}}
+{{- printf "logging.googleapis.com/%s" $e -}}
+{{- else -}}
+{{- fail (printf "cnrm-chart: log sink %s loggingLogBucketRef.external %q has to be logging.googleapis.com/projects/<project>/locations/<location>/buckets/<bucket>" .sink $e) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 LoggingLogView and the IAMPolicyMembers granted on it. Output starts with "---".
 A view with existing: true is a view Cloud Logging already provides (for example
 _AllLogs, or a view created outside Git). No LoggingLogView is rendered. Config

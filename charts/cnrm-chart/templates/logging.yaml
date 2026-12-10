@@ -41,11 +41,8 @@ spec:
   {{- if not $metricBucket.bucket }}
   {{- fail (printf "cnrm-chart: log metric %s loggingLogBucketRefName %s is not in logging.logBucket. Use loggingLogBucketRef.external" $metric.name $metric.loggingLogBucketRefName) }}
   {{- end }}
-  {{- if or $metricBucket.bucket.billing $metricBucket.bucket.organization $metricBucket.bucket.folderRef }}
-  {{- fail (printf "cnrm-chart: log metric %s: a log metric can only use a log bucket in a project" $metric.name) }}
-  {{- end }}
   loggingLogBucketRef:
-    external: {{ include "cnrm-chart.logBucketPath" (dict "projectName" $projectName "bucket" $metricBucket.bucket) | quote }}
+    external: {{ include "cnrm-chart.logBucketProjectPath" (dict "projectName" $projectName "bucket" $metricBucket.bucket "kind" "log metric" "name" $metric.name) | quote }}
   {{- else if .loggingLogBucketRef }}
   loggingLogBucketRef:
     {{- with .loggingLogBucketRef }}
@@ -338,15 +335,28 @@ spec:
     pubSubTopicRef:
       {{- include "cnrm-chart.gcpObjectRef" (dict "projectName" $projectName "ref" .destination.pubSubTopicRef) | trim | nindent 6 }}
     {{- else if .destination.loggingLogBucketRefName }}
+    {{- /* Config Connector can fail to resolve a name reference to a log bucket ("unable to resolve missing value: project"), and passes external to the API as written. So build the destination from logging.logBucket. */}}
+    {{- $sinkBucket := dict }}
+    {{- $sinkBucketHint := "" }}
+    {{- range $.Values.logging.logBucket }}
+    {{- if eq .name $sink.destination.loggingLogBucketRefName }}{{ $_ := set $sinkBucket "bucket" . }}{{ end }}
+    {{- if eq (printf "%s-%s" $projectName .name) $sink.destination.loggingLogBucketRefName }}{{ $sinkBucketHint = .name }}{{ end }}
+    {{- end }}
+    {{- if not $sinkBucket.bucket }}
+    {{- if $sinkBucketHint }}
+    {{- fail (printf "cnrm-chart: log sink %s loggingLogBucketRefName %s is the Kubernetes name of a log bucket. Use its logging.logBucket name, %s" .name .destination.loggingLogBucketRefName $sinkBucketHint) }}
+    {{- end }}
+    {{- fail (printf "cnrm-chart: log sink %s loggingLogBucketRefName %s is not in logging.logBucket (names are case-sensitive). Use loggingLogBucketRef.external for a bucket this chart does not create" .name .destination.loggingLogBucketRefName) }}
+    {{- end }}
     loggingLogBucketRef:
-      name: {{ $projectName }}-{{ .destination.loggingLogBucketRefName }}
+      external: {{ printf "logging.googleapis.com/%s" (include "cnrm-chart.logBucketProjectPath" (dict "projectName" $projectName "bucket" $sinkBucket.bucket "kind" "log sink" "name" .name)) | quote }}
     {{- else if .destination.loggingLogBucketRef }}
     {{- if not (or .destination.loggingLogBucketRef.external .destination.loggingLogBucketRef.name) }}
     {{- fail (printf "cnrm-chart: log sink %s loggingLogBucketRef requires external or name" .name) }}
     {{- end }}
     loggingLogBucketRef:
       {{- if .destination.loggingLogBucketRef.external }}
-      external: {{ .destination.loggingLogBucketRef.external | quote }}
+      external: {{ include "cnrm-chart.logSinkBucketExternal" (dict "sink" .name "external" .destination.loggingLogBucketRef.external) | quote }}
       {{- else }}
       name: {{ $projectName }}-{{ .destination.loggingLogBucketRef.name }}
       {{- end }}

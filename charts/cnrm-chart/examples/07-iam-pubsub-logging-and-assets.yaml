@@ -14,8 +14,8 @@
 # Git change set allowResourceDeletion: true. The organization role inherits
 # the chart default so both annotations are visible in the rendered output.
 #
-# Names, filters, the issuer, and the push URL are placeholders. The consumer
-# chart supplies the real values.
+# Names, filters, the issuer, and the push URL are placeholders. Replace them
+# with your own.
 # ============================================================================
 
 projectName: "ex07-sample"

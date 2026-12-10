@@ -158,7 +158,7 @@ This directory contains example values files demonstrating different deployment 
 
 **When to Use:**
 - Regression testing for these value paths
-- A starting point for a connection whose names and endpoints come from the consumer chart
+- A starting point for a connection with your own names and endpoints
 
 **Key Patterns Demonstrated:**
 - Chart-level `allowResourceDeletion: false` with `true` on the connection objects

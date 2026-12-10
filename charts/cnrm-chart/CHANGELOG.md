@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `logging.logSink[].destination.loggingLogBucketRefName` renders `loggingLogBucketRef.external` (`logging.googleapis.com/projects/<project>/locations/<location>/buckets/<bucket>`) instead of a name reference. Config Connector can fail to resolve the name reference (seen on 1.163.0: `unable to resolve missing value: project`). The path comes from the `logging.logBucket` entry, using its `resourceID`, else its `name`. Config Connector no longer waits for the bucket, so wait until it is Ready before the sink.
+- `loggingLogBucketRefName` fails the render when the name is not in `logging.logBucket`, when the bucket is not in a project, or when its `projectRef` is a `name` other than this project. The same `projectRef.name` check applies to `logMetric[].loggingLogBucketRefName`, which rendered this project's path for a bucket in another project.
+- `loggingLogBucketRef.external` on a sink must be `logging.googleapis.com/projects/<project>/locations/<location>/buckets/<bucket>`, because the API rejects the bare form the CRD describes. The bare form gets the prefix and anything else fails the render. This changes the rendered rollback in example 08.
+- `loggingLogBucketRef.name` still renders unchanged and is documented as unreliable. Use `external`.
+
+### Fixed
+
+- Docs: the sink rollback destination in example 08 and the README lacked the `logging.googleapis.com/` prefix. The `values.yaml` samples used a mixed-case bucket name, which is not a valid Kubernetes name.
+
+### Known issue
+
+- A sink's default `writerIdentity` grant targets the destination log bucket, which has no IAM policy, so it cannot be applied. Set `resourceRef` to the destination project with `roles/logging.bucketWriter`. The default is unchanged because `IAMPolicyMember.resourceRef` is immutable.
+
 ## [v1.11.0] - 2026-12-10
 
 ### Added
@@ -20,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Missing required values now fail the render with a message instead of producing a resource Config Connector rejects: `ids` (`name`, `networkRefName` or `sharedVpc`, `severity`, `location`), `snc` (`name`, `networkRefName` or `sharedVpc`, `reservedPeeringRanges`, `service`), `dns.zone` (`name`) and its records, `dns.record` (`name`, `type`, `dnsZone`), a DNS record without `rrdatas` or `computeAddress`, and `externalSecrets` (`secretName`, and `secretKey` and `remoteSecretKey` in each `data` entry). Only input that already rendered an unusable resource is rejected. `refreshInterval`, `secretStoreName`, `secretStoreKind`, and `secretCreationPolicy` stay optional.
-- `monitoring[].notificationChannel[].displayName` is no longer rendered. `MonitoringNotificationChannel` has no such field in the CRD (Config Connector v1.161.0), so the API server dropped it or flagged it, and it never reached Google Cloud. Alert policies and uptime checks keep their `displayName`. Nothing in `cl-deploy` set it.
+- `monitoring[].notificationChannel[].displayName` is no longer rendered. `MonitoringNotificationChannel` has no such field in the CRD (Config Connector v1.161.0), so the API server dropped it or flagged it, and it never reached Google Cloud. Alert policies and uptime checks keep their `displayName`.
 
 ### Fixed
 

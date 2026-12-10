@@ -1249,7 +1249,7 @@
 #   # a valid name. location cannot be changed after creation. Restricted fields
 #   # are not supported by Config Connector (see the README).
 #   logBucket:
-#     - name: "My-Cool-Bucket"
+#     - name: "my-cool-bucket"
 #       location: "global"
 #       # omit billing if not configuring. default is project level
 #       # billing:
@@ -1304,7 +1304,7 @@
 #   #   - name: gke
 #   #     # Set one of bucketRefName and bucketRef.
 #   #     # bucketRefName is a logBucket in this chart (project-prefixed, not sanitized).
-#   #     bucketRefName: My-Cool-Bucket
+#   #     bucketRefName: my-cool-bucket
 #   #     # bucketRef: for a bucket this chart does not create.
 #   #     #   external: projects/my-project/locations/global/buckets/_Default
 #   #     #   name: a LoggingLogBucket in this chart (project-prefixed)
@@ -1344,7 +1344,7 @@
 #       # only supports the external form here, so the chart builds
 #       # projects/<projectID>/locations/<location>/buckets/<bucket> from logBucket.
 #       # Not with loggingLogBucketRef.
-#       # loggingLogBucketRefName: "My-Cool-Bucket"
+#       # loggingLogBucketRefName: "my-cool-bucket"
 #       # Optional. The metric descriptor associated with the logs-based metric.
 #       metricDescriptor:
 #         # Optional Displayname
@@ -1390,17 +1390,19 @@
 #   # is this project. LoggingLogSink projectRef.external is the bare project ID,
 #   # not projects/<id>. The chart default uses that form.
 #   # https://cloud.google.com/config-connector/docs/reference/resource-docs/logging/logginglogsink
-#   # *RefName uses this chart's Kubernetes name. loggingLogBucketRefName matches
-#   # the log bucket name in this chart, including case. Other *RefName values are
-#   # sanitized. external is the GCP resource name for a destination this chart
-#   # does not manage, or a destination in another project.
-#   # writerIdentity grants the sink's status.writerIdentity. When the
-#   # destination is a Pub/Sub topic or log bucket and resourceRef is omitted, the
-#   # grant targets that destination. Log bucket names are not sanitized.
-#   # resourceID: _Default acquires the sink Cloud Logging creates in every project,
-#   # to repoint it at another bucket. Set filter and exclusions to its current
-#   # values, because a sink with no filter routes every log entry. See the README
-#   # and example 08 for uniqueWriterIdentity and rollback.
+#   # *RefName values are sanitized, except loggingLogBucketRefName: it is the
+#   # name of a logBucket in this chart (case-sensitive) and renders that bucket's
+#   # path as loggingLogBucketRef.external. Prefer it, or external, to
+#   # loggingLogBucketRef.name, which Config Connector can fail to resolve.
+#   # external is the GCP resource name for a destination this chart does not
+#   # manage or one in another project. For a log bucket it starts with
+#   # logging.googleapis.com/ (added if missing).
+#   # writerIdentity grants the sink's status.writerIdentity. With a Pub/Sub
+#   # destination and no resourceRef, the grant targets the topic. A log bucket
+#   # has no IAM policy, so set resourceRef to the project instead.
+#   # resourceID: _Default acquires the sink every project already has, to
+#   # repoint it. Set filter and exclusions to its current values.
+#   # See the README and example 08.
 #   logSink:
 #     - name: example-activity
 #       # resourceID: example-activity
@@ -1425,7 +1427,7 @@
 #         pubSubTopicRefName: example-logs
 #         # pubSubTopicRef:
 #         #   external: projects/other-project/topics/example-logs
-#         # loggingLogBucketRefName: My-Cool-Bucket
+#         # loggingLogBucketRefName: my-cool-bucket
 #         # storageBucketRefName: example-log-bucket
 #         # storageBucketRef:
 #         #   external: projects/other-project/buckets/example-log-bucket

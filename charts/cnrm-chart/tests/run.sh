@@ -671,11 +671,151 @@ EOF
 )
 render "$f"
 expect_line LoggingLogSink p1-default-sink '  resourceID: "_Default"'
-expect_line LoggingLogSink p1-default-sink '      name: p1-eu-logs'
+# Config Connector cannot resolve a name reference to a log bucket, and passes external
+# to the API as written, so the destination is the full path with the service name.
+expect_line LoggingLogSink p1-default-sink '      external: "logging.googleapis.com/projects/p1/locations/eu/buckets/eu-logs"'
+expect_no_line LoggingLogSink p1-default-sink '      name: p1-eu-logs'
 expect_line LoggingLogSink p1-default-sink '  filter: "NOT LOG_ID(\"cloudaudit.googleapis.com/activity\")"'
-expect_line LoggingLogSink p1-rollback '      external: "projects/p1/locations/global/buckets/_Default"'
-# The sink's destination name has to match the bucket's Kubernetes name.
+# The bare projects/... form (the CRD's description, and this chart's earlier docs) gets
+# the service name, because the API rejects it without ("unknown service name: projects").
+expect_line LoggingLogSink p1-rollback '      external: "logging.googleapis.com/projects/p1/locations/global/buckets/_Default"'
 expect_doc LoggingLogBucket p1-eu-logs
+
+# ---------------------------------------------------------------------------
+case_ "sink: bucket destinations by name, other project, external, and name pass-through"
+f=$(values sinkdest <<'YAML'
+projectName: p1
+logging:
+  logBucket:
+    - name: eu-logs
+      location: eu
+    - name: builtin
+      resourceID: _Default
+      location: global
+    - name: elsewhere
+      location: us
+      projectRef:
+        external: other-proj
+    - name: elsewhere2
+      location: us
+      projectRef:
+        external: projects/other-proj2
+    - name: same
+      location: us
+      projectRef:
+        name: p1
+  logSink:
+    - name: s-name
+      destination: {loggingLogBucketRefName: eu-logs}
+    - name: s-rid
+      destination: {loggingLogBucketRefName: builtin}
+    - name: s-other
+      destination: {loggingLogBucketRefName: elsewhere}
+    - name: s-other2
+      destination: {loggingLogBucketRefName: elsewhere2}
+    - name: s-same
+      destination: {loggingLogBucketRefName: same}
+    - name: s-ext
+      destination:
+        loggingLogBucketRef:
+          external: logging.googleapis.com/projects/x/locations/eu/buckets/b
+    - name: s-ext-project
+      destination:
+        loggingLogBucketRef:
+          external: logging.googleapis.com/projects/x
+    - name: s-ext-bare
+      destination:
+        loggingLogBucketRef:
+          external: projects/x/locations/eu/buckets/b
+    - name: s-ref
+      destination:
+        loggingLogBucketRef:
+          name: eu-logs
+          namespace: ns1
+          kind: LoggingLogBucket
+YAML
+)
+render "$f"
+expect_line LoggingLogSink p1-s-name '      external: "logging.googleapis.com/projects/p1/locations/eu/buckets/eu-logs"'
+# The bucket id is resourceID when set, else name, like the bucket resource itself.
+expect_line LoggingLogSink p1-s-rid '      external: "logging.googleapis.com/projects/p1/locations/global/buckets/_Default"'
+expect_line LoggingLogSink p1-s-other '      external: "logging.googleapis.com/projects/other-proj/locations/us/buckets/elsewhere"'
+expect_line LoggingLogSink p1-s-other2 '      external: "logging.googleapis.com/projects/other-proj2/locations/us/buckets/elsewhere2"'
+expect_line LoggingLogSink p1-s-same '      external: "logging.googleapis.com/projects/p1/locations/us/buckets/same"'
+expect_line LoggingLogSink p1-s-ext '      external: "logging.googleapis.com/projects/x/locations/eu/buckets/b"'
+expect_line LoggingLogSink p1-s-ext-project '      external: "logging.googleapis.com/projects/x"'
+expect_line LoggingLogSink p1-s-ext-bare '      external: "logging.googleapis.com/projects/x/locations/eu/buckets/b"'
+# loggingLogBucketRef.name is passed through (project-prefixed). Config Connector can fail
+# to resolve it, so the docs recommend external.
+expect_line LoggingLogSink p1-s-ref '      name: p1-eu-logs'
+expect_line LoggingLogSink p1-s-ref '      namespace: ns1'
+expect_line LoggingLogSink p1-s-ref '      kind: "LoggingLogBucket"'
+expect_no_line LoggingLogSink p1-s-ref 'external:'
+
+# ---------------------------------------------------------------------------
+case_ "sink: bucket destination validation"
+B='projectName: p1
+logging:
+  logBucket:
+    - name: eu-logs
+      location: eu
+    - name: org-bucket
+      resourceID: _Default
+      location: global
+      organization: {orgId: "123"}
+    - name: folder-bucket
+      resourceID: _Default
+      location: global
+      folderRef: {external: folders/1}
+    - name: other-by-name
+      location: us
+      projectRef: {name: some-other-project}
+  logSink:
+    - name: s
+      destination:
+'
+expect_fail "$(printf '%s        loggingLogBucketRefName: nope\n' "$B" | values sk_missing)" "log sink s loggingLogBucketRefName nope is not in logging.logBucket (names are case-sensitive)"
+expect_fail "$(printf '%s        loggingLogBucketRefName: EU-Logs\n' "$B" | values sk_case)" "loggingLogBucketRefName EU-Logs is not in logging.logBucket"
+expect_fail "$(printf '%s        loggingLogBucketRefName: p1-eu-logs\n' "$B" | values sk_k8s)" "is the Kubernetes name of a log bucket. Use its logging.logBucket name, eu-logs"
+expect_fail "$(printf '%s        loggingLogBucketRefName: org-bucket\n' "$B" | values sk_org)" "log sink s: a log sink can only use a log bucket in a project"
+expect_fail "$(printf '%s        loggingLogBucketRefName: folder-bucket\n' "$B" | values sk_folder)" "a log sink can only use a log bucket in a project"
+expect_fail "$(printf '%s        loggingLogBucketRefName: other-by-name\n' "$B" | values sk_projname)" "log bucket other-by-name sets projectRef.name some-other-project, so the chart cannot tell which project it is in"
+expect_fail "$(printf '%s        loggingLogBucketRef:\n          external: //logging.googleapis.com/projects/x/locations/eu/buckets/b\n' "$B" | values sk_ext_slashes)" "has to be logging.googleapis.com/projects/<project>/locations/<location>/buckets/<bucket>"
+expect_fail "$(printf '%s        loggingLogBucketRef:\n          external: mybucket\n' "$B" | values sk_ext_short)" 'log sink s loggingLogBucketRef.external "mybucket" has to be'
+expect_fail "$(printf '%s        loggingLogBucketRef:\n          external: projects/x/buckets/b\n' "$B" | values sk_ext_noloc)" "has to be logging.googleapis.com/projects"
+expect_fail "$(printf '%s        loggingLogBucketRefName: eu-logs\n        loggingLogBucketRef:\n          external: logging.googleapis.com/projects/x\n' "$B" | values sk_both)" "destination requires exactly one of"
+
+# ---------------------------------------------------------------------------
+case_ "sink: writerIdentity grant on a bucket destination is unchanged"
+# Cloud Logging buckets have no IAM policy and Config Connector does not support one on a
+# LoggingLogBucket, so the default grant cannot be applied. IAMPolicyMember resourceRef is
+# immutable, so the default is kept as rendered earlier, and an explicit resourceRef (a
+# project-level roles/logging.bucketWriter) is the working way. See the README.
+f=$(values sinkgrant <<'YAML'
+projectName: p1
+logging:
+  logBucket:
+    - name: eu-logs
+      location: eu
+  logSink:
+    - name: s1
+      uniqueWriterIdentity: true
+      destination: {loggingLogBucketRefName: eu-logs}
+      writerIdentity:
+        - name: s1-default
+          role: roles/logging.bucketWriter
+        - name: s1-project
+          role: roles/logging.bucketWriter
+          resourceRef:
+            kind: Project
+            external: projects/p1
+YAML
+)
+render "$f"
+expect_line IAMPolicyMember p1-s1-default '    kind: LoggingLogBucket'
+expect_line IAMPolicyMember p1-s1-default '    name: p1-eu-logs'
+expect_line IAMPolicyMember p1-s1-project '    kind: Project'
+expect_line IAMPolicyMember p1-s1-project '    external: "projects/p1"'
 
 # ---------------------------------------------------------------------------
 case_ "metric: loggingLogBucketRefName renders the external form Config Connector supports"
@@ -803,6 +943,38 @@ logging:
         orgId: "1"
 EOF2
 )" "accepts only one of billing, organization, folderRef, or projectRef"
+
+# ---------------------------------------------------------------------------
+case_ "metric: a bucket in another project by Kubernetes name is rejected"
+# A bucket whose projectRef is the Kubernetes name of another project has a path the chart
+# cannot build. The same project by name is fine.
+expect_fail "$(values metric_projname <<'YAML'
+projectName: p1
+logging:
+  logBucket:
+    - name: b
+      location: eu
+      projectRef: {name: some-other-project}
+  logMetric:
+    - name: m
+      filter: severity>=ERROR
+      loggingLogBucketRefName: b
+YAML
+)" "log metric m: log bucket b sets projectRef.name some-other-project"
+render "$(values metric_samename <<'YAML'
+projectName: p1
+logging:
+  logBucket:
+    - name: b
+      location: eu
+      projectRef: {name: p1}
+  logMetric:
+    - name: m
+      filter: severity>=ERROR
+      loggingLogBucketRefName: b
+YAML
+)"
+expect_line LoggingLogMetric p1-m '    external: "projects/p1/locations/eu/buckets/b"'
 
 # ---------------------------------------------------------------------------
 case_ "iamPolicyMember: LoggingLogView kind defaults its apiVersion"
