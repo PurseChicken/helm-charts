@@ -3,6 +3,10 @@
 {{- $projectName := include "cnrm-chart.projectID" . }}
 {{- if .Values.dns.zone }}
 {{- range .Values.dns.zone }}
+{{- if not .name }}
+{{- fail "cnrm-chart: dns.zone requires name" }}
+{{- end }}
+{{- $zoneName := .name }}
 {{- $name1 := mustRegexReplaceAll "\\W|\\B_" .name "-" }}
 {{- $metaName := mustRegexReplaceAll "^_" $name1 "" }}
 ---
@@ -21,6 +25,15 @@ spec:
   visibility: {{ .visibility }}
 {{- if .record }}
 {{- range .record }}
+{{- if not .name }}
+{{- fail (printf "cnrm-chart: dns.zone %s: every record requires name" $zoneName) }}
+{{- end }}
+{{- if not .type }}
+{{- fail (printf "cnrm-chart: dns.zone %s: record %s requires type" $zoneName .name) }}
+{{- end }}
+{{- if not (or .computeAddress .rrdatas) }}
+{{- fail (printf "cnrm-chart: dns.zone %s: record %s (%s) requires rrdatas or computeAddress" $zoneName .name .type) }}
+{{- end }}
 {{- $dotsToHyphens := mustRegexReplaceAll "\\W|\\B_" .name "-" }}
 {{- $dkimCleaned := mustRegexReplaceAll "_domainkey" $dotsToHyphens "domainkey" }}
 {{- $k8sName := mustRegexReplaceAll "^_" $dkimCleaned "" }}
@@ -58,6 +71,18 @@ spec:
 {{- end }}
 {{- if .Values.dns.record }}
 {{- range .Values.dns.record }}
+{{- if not .name }}
+{{- fail "cnrm-chart: dns.record requires name" }}
+{{- end }}
+{{- if not .type }}
+{{- fail (printf "cnrm-chart: dns.record %s requires type" .name) }}
+{{- end }}
+{{- if not .dnsZone }}
+{{- fail (printf "cnrm-chart: dns.record %s (%s) requires dnsZone, the name of the managed zone" .name .type) }}
+{{- end }}
+{{- if not (or .computeAddress .rrdatas) }}
+{{- fail (printf "cnrm-chart: dns.record %s (%s) requires rrdatas or computeAddress" .name .type) }}
+{{- end }}
 {{- $dotsToHyphens := mustRegexReplaceAll "\\W|\\B_" .name "-" }}
 {{- $dkimCleaned := mustRegexReplaceAll "_domainkey" $dotsToHyphens "domainkey" }}
 {{- $k8sName := mustRegexReplaceAll "^_" $dkimCleaned "" }}

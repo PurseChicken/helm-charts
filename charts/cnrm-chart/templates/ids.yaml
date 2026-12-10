@@ -2,6 +2,18 @@
 {{- $allowResourceDeletion := .Values.allowResourceDeletion }}
 {{- $projectName := include "cnrm-chart.projectID" . }}
 {{- range .Values.ids }}
+{{- if not .name }}
+{{- fail "cnrm-chart: ids requires name" }}
+{{- end }}
+{{- if not (or .networkRefName .sharedVpc) }}
+{{- fail (printf "cnrm-chart: ids %s requires networkRefName or sharedVpc" .name) }}
+{{- end }}
+{{- if not .severity }}
+{{- fail (printf "cnrm-chart: ids %s requires severity" .name) }}
+{{- end }}
+{{- if not .location }}
+{{- fail (printf "cnrm-chart: ids %s requires location (a zone)" .name) }}
+{{- end }}
 ---
 apiVersion: cloudids.cnrm.cloud.google.com/v1beta1
 kind: CloudIDSEndpoint

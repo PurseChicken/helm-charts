@@ -2,6 +2,18 @@
 {{- $allowResourceDeletion := .Values.allowResourceDeletion }}
 {{- $projectName := include "cnrm-chart.projectID" . }}
 {{- range .Values.snc }}
+{{- if not .name }}
+{{- fail "cnrm-chart: snc requires name" }}
+{{- end }}
+{{- if not (or .networkRefName .sharedVpc) }}
+{{- fail (printf "cnrm-chart: snc %s requires networkRefName or sharedVpc" .name) }}
+{{- end }}
+{{- if not .reservedPeeringRanges }}
+{{- fail (printf "cnrm-chart: snc %s requires reservedPeeringRanges" .name) }}
+{{- end }}
+{{- if not .service }}
+{{- fail (printf "cnrm-chart: snc %s requires service" .name) }}
+{{- end }}
 ---
 apiVersion: servicenetworking.cnrm.cloud.google.com/v1beta1
 kind: ServiceNetworkingConnection

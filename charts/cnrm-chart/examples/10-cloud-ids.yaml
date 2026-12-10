@@ -1,0 +1,72 @@
+# ============================================================================
+# Example 10: Cloud IDS
+# ============================================================================
+# A Cloud IDS endpoint that inspects traffic on a VPC network, with the private
+# services access it needs (an address range and a connection).
+#
+# Before applying:
+#   - ids.googleapis.com and servicenetworking.googleapis.com have to be enabled (below).
+#   - The network needs private services access: the staticIp range and the snc connection.
+#   - An endpoint is billed for every hour it exists, so remove it when a test is over.
+#
+# What this chart does not do:
+#   - Cloud IDS only inspects traffic that is mirrored to it. Packet mirroring is a
+#     separate Compute Engine resource that this chart does not create.
+#
+# Generic placeholders: replace "ex10-sample" and the threat ids with your own.
+# ============================================================================
+
+projectName: ex10-sample
+
+apis:
+  - name: ids.googleapis.com
+  - name: servicenetworking.googleapis.com
+
+# ----------------------------------------------------------------------------
+# Network and private services access
+# ----------------------------------------------------------------------------
+vpcNetwork:
+  - networkName: ex10-net
+    description: Network inspected by Cloud IDS
+    subNets:
+      - subnetName: ex10-subnet
+        subnetCidr: 10.20.0.0/20
+        vpcRegion: us-central1
+
+# Private services access: a reserved range and a connection from the network to Google's
+# service producer network. Cloud IDS creates its endpoint inside that range.
+staticIp:
+  - name: ex10-ids-range
+    addressType: INTERNAL
+    location: global
+    ipVersion: IPV4
+    purpose: VPC_PEERING
+    prefixLength: 24
+    networkRef:
+      name: ex10-net
+
+snc:
+  - name: ex10-private-service-connection
+    networkRefName: ex10-net
+    reservedPeeringRanges:
+      - name: ex10-ids-range
+    service: servicenetworking.googleapis.com
+
+# ----------------------------------------------------------------------------
+# Cloud IDS endpoint
+# ----------------------------------------------------------------------------
+ids:
+  - name: ex10-ids-endpoint
+    # The network to inspect. For a Shared VPC network, use this instead (the host project
+    # defaults to sharedVpc.attachToHostProject):
+    #   sharedVpc:
+    #     network: shared-network
+    networkRefName: ex10-net
+    # The lowest alert level the endpoint reports: INFORMATIONAL, LOW, MEDIUM, HIGH, CRITICAL.
+    severity: MEDIUM
+    # A zone. The endpoint's location cannot be changed.
+    location: us-central1-a
+    # Threat ids that do not raise alerts (up to 99).
+    threatExceptions:
+      - EXAMPLE_THREAT_ID_1
+      - EXAMPLE_THREAT_ID_2

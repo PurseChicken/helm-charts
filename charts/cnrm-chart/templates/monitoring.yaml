@@ -13,9 +13,6 @@ metadata:
   name: {{ include "cnrm-chart.resourceName" (dict "projectName" $projectName "name" .name) }}
 spec:
   type: {{ .type }}
-  {{- if .displayName }}
-  displayName: {{ .displayName | quote }}
-  {{- end }}
   {{- if .labels }}
   labels:
     {{- toYaml .labels | nindent 4 }}

@@ -1,0 +1,56 @@
+{{- if .Values.orgPolicy }}
+{{- $allowResourceDeletion := .Values.allowResourceDeletion }}
+{{- $projectName := include "cnrm-chart.projectID" . }}
+{{- $seen := dict }}
+{{- range .Values.orgPolicy }}
+{{- if not .constraint }}
+{{- fail "cnrm-chart: orgPolicy requires constraint" }}
+{{- end }}
+{{- /* Accept both "vertexai.allowedPartnerModelFeatures" and "constraints/vertexai.allowedPartnerModelFeatures". */}}
+{{- $constraint := .constraint | trimPrefix "constraints/" }}
+{{- $key := .name | default $constraint }}
+{{- $label := printf "orgPolicy %s" $key }}
+{{- if not (or (hasKey . "spec") (hasKey . "dryRunSpec")) }}
+{{- fail (printf "cnrm-chart: %s requires spec or dryRunSpec" $label) }}
+{{- end }}
+{{- if and .organizationRef (or .organizationRef.name .organizationRef.namespace) }}
+{{- fail (printf "cnrm-chart: %s organizationRef accepts external only" $label) }}
+{{- end }}
+{{- if and .organizationRef (not .organizationRef.external) }}
+{{- fail (printf "cnrm-chart: %s organizationRef requires external" $label) }}
+{{- end }}
+{{- $customAnnotations := .customAnnotations | default dict }}
+{{- if or (hasKey $customAnnotations "cnrm.cloud.google.com/deletion-policy") (hasKey $customAnnotations "cnrm.cloud.google.com/project-id") }}
+{{- fail (printf "cnrm-chart: %s customAnnotations cannot set cnrm.cloud.google.com/deletion-policy or cnrm.cloud.google.com/project-id. Use allowResourceDeletion and the parent refs" $label) }}
+{{- end }}
+{{- $deletion := $allowResourceDeletion }}
+{{- if hasKey . "allowResourceDeletion" }}
+{{- $deletion = .allowResourceDeletion }}
+{{- end }}
+{{- $k8sName := include "cnrm-chart.resourceName" (dict "projectName" $projectName "name" $key) }}
+{{- if hasKey $seen $k8sName }}
+{{- fail (printf "cnrm-chart: %s generates the Kubernetes name %s, which another orgPolicy entry already uses. Set name on one of them" $label $k8sName) }}
+{{- end }}
+{{- $_ := set $seen $k8sName true }}
+---
+apiVersion: orgpolicy.cnrm.cloud.google.com/v1beta1
+kind: OrgPolicyPolicy
+metadata:
+  annotations:
+    {{- include "cnrm-chart.deletionPolicy" (dict "allowResourceDeletion" $deletion) | nindent 4 }}
+    {{- include "cnrm-chart.customAnnotations" (dict "annotations" .customAnnotations) | nindent 4 }}
+  name: {{ $k8sName }}
+spec:
+  resourceID: {{ .resourceID | default $constraint | quote }}
+  {{- /* OrgPolicyPolicy takes the bare project ID in projectRef.external, like LoggingLogSink. */}}
+  {{- include "cnrm-chart.parentRef" (dict "label" $label "projectName" $projectName "projectRef" .projectRef "folderRef" .folderRef "organizationRef" .organizationRef "format" "id") | nindent 2 }}
+  {{- if hasKey . "spec" }}
+  spec:
+    {{- include "cnrm-chart.orgPolicySpec" (dict "label" (printf "%s spec" $label) "spec" .spec) | nindent 4 }}
+  {{- end }}
+  {{- if hasKey . "dryRunSpec" }}
+  dryRunSpec:
+    {{- include "cnrm-chart.orgPolicySpec" (dict "label" (printf "%s dryRunSpec" $label) "spec" .dryRunSpec) | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}

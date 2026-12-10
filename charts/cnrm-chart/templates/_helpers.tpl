@@ -557,6 +557,52 @@ billingAccountRef:
 {{- end -}}
 
 {{/*
+Parent of a log bucket declared in logging.logBucket, as a JSON map for
+cnrm-chart.logParent: billingAccountRef, organizationRef, folderRef, or
+projectRef. A bucket with no parent set is in the chart's project. The
+LoggingLogView CRD requires one parent ref, so every view carries its bucket's.
+Input: dict with "projectName" and "bucket" (the logBucket entry).
+Usage: include "cnrm-chart.logBucketParent" (dict ...) | fromJson
+*/}}
+{{- define "cnrm-chart.logBucketParent" -}}
+{{- $p := dict -}}
+{{- if .bucket.billing -}}
+{{- $_ := set $p "billingAccountRef" (dict "external" (printf "%v" .bucket.billing.accountId)) -}}
+{{- else if .bucket.organization -}}
+{{- $_ := set $p "organizationRef" (dict "external" (printf "organizations/%v" .bucket.organization.orgId)) -}}
+{{- else if .bucket.folderRef -}}
+{{- $_ := set $p "folderRef" .bucket.folderRef -}}
+{{- else if .bucket.projectRef -}}
+{{- $_ := set $p "projectRef" .bucket.projectRef -}}
+{{- else -}}
+{{- $_ := set $p "projectRef" (dict "external" .projectName) -}}
+{{- end -}}
+{{- toJson $p -}}
+{{- end -}}
+
+{{/*
+Parent of a log bucket that is only known by its path, as a JSON map for
+cnrm-chart.logParent. projects/<id>/... gives projectRef, folders/<id>/... gives
+folderRef, organizations/<id>/... gives organizationRef, and
+billingAccounts/<id>/... gives billingAccountRef. A path that matches none gives
+an empty map, and the view is rendered with no parent, as before.
+Input: dict with "path".
+*/}}
+{{- define "cnrm-chart.logBucketPathParent" -}}
+{{- $p := dict -}}
+{{- if regexMatch "^projects/[^/]+/" .path -}}
+{{- $_ := set $p "projectRef" (dict "external" (regexFind "^projects/[^/]+" .path | trimPrefix "projects/")) -}}
+{{- else if regexMatch "^folders/[^/]+/" .path -}}
+{{- $_ := set $p "folderRef" (dict "external" (regexFind "^folders/[^/]+" .path)) -}}
+{{- else if regexMatch "^organizations/[^/]+/" .path -}}
+{{- $_ := set $p "organizationRef" (dict "external" (regexFind "^organizations/[^/]+" .path)) -}}
+{{- else if regexMatch "^billingAccounts/[^/]+/" .path -}}
+{{- $_ := set $p "billingAccountRef" (dict "external" (regexFind "^billingAccounts/[^/]+" .path | trimPrefix "billingAccounts/")) -}}
+{{- end -}}
+{{- toJson $p -}}
+{{- end -}}
+
+{{/*
 GCP resource path of a log bucket declared in logging.logBucket:
 projects/<id>/locations/<location>/buckets/<bucket>, or the organizations/ or
 billingAccounts/ equivalent. The bucket id is resourceID when set, else name.
@@ -677,4 +723,182 @@ spec:
 {{- if $view.iamPolicyMember }}
 {{- include "cnrm-chart.iamPolicyMembers" (dict "projectName" $projectName "allowResourceDeletion" $deletion "entries" $entries "defaultResourceRef" $grantRef) }}
 {{- end }}
+{{- end -}}
+
+{{/*
+OrgPolicyPolicy `spec` or `dryRunSpec` body.
+Checks every field of the OrgPolicyPolicy schema, copies it into a typed map,
+and renders that map with toYaml. Unknown fields fail instead of being pruned
+silently by the CRD. Values go through a map so that integers do not render in
+scientific notation and strings are quoted when YAML needs it.
+Schema: https://cloud.google.com/config-connector/docs/reference/resource-docs/orgpolicy/orgpolicypolicy
+Fields: inheritFromParent, reset, rules[] with allowAll, denyAll, enforce,
+        condition{description, expression, location, title},
+        values{allowedValues, deniedValues}, and parameters (managed constraints).
+A rule sets at most one of values, allowAll, denyAll, and enforce. enforce
+may be combined with parameters. reset: true needs no rules and
+inheritFromParent unset or false.
+Input: dict with "label" (for messages) and "spec" (the values map).
+Output: YAML at column 0 (not indented).
+*/}}
+{{- define "cnrm-chart.orgPolicySpec" -}}
+{{- $label := .label -}}
+{{- $in := .spec -}}
+{{- if not (kindIs "map" $in) -}}
+{{- fail (printf "cnrm-chart: %s must be an object" $label) -}}
+{{- end -}}
+{{- range $k := keys $in | sortAlpha -}}
+{{- if not (has $k (list "inheritFromParent" "reset" "rules")) -}}
+{{- fail (printf "cnrm-chart: %s has unknown field %s. Supported: inheritFromParent, reset, rules" $label $k) -}}
+{{- end -}}
+{{- end -}}
+{{- $out := dict -}}
+{{- range $k := list "inheritFromParent" "reset" -}}
+{{- if hasKey $in $k -}}
+{{- if not (kindIs "bool" (get $in $k)) -}}
+{{- fail (printf "cnrm-chart: %s.%s must be true or false" $label $k) -}}
+{{- end -}}
+{{- $_ := set $out $k (get $in $k) -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $in "rules" -}}
+{{- if not (kindIs "slice" $in.rules) -}}
+{{- fail (printf "cnrm-chart: %s.rules must be a list" $label) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (hasKey $in "reset") $in.reset (or $in.rules $in.inheritFromParent) -}}
+{{- fail (printf "cnrm-chart: %s.reset: true needs empty rules and inheritFromParent unset or false" $label) -}}
+{{- end -}}
+{{- $listParams := list "allowPaths" "allowedAWSAccountIDs" "allowedDataSources" "allowedDomains" "allowedEgressFQDNs" "allowedEncryptions" "allowedMemberSubjects" "allowedParents" "allowedPreviewFeatures" "allowedPrincipalSets" "allowedProviders" "allowedRetentionPeriods" "allowedSchemes" "allowedServiceList" "allowedServices" "deniedEditions" "enforcedProjects" "nonFIPSMachineTypes" -}}
+{{- $intParams := list "allowedRetentionDurationSeconds" "minimumDestroyScheduleDurationInDays" -}}
+{{- $stringParams := list "defaultAWSProvider" "defaultXMLServiceProvider" -}}
+{{- $rules := list -}}
+{{- range $i, $r := $in.rules -}}
+{{- $rl := printf "%s.rules[%d]" $label $i -}}
+{{- if not (kindIs "map" $r) -}}
+{{- fail (printf "cnrm-chart: %s must be an object" $rl) -}}
+{{- end -}}
+{{- range $k := keys $r | sortAlpha -}}
+{{- if not (has $k (list "allowAll" "condition" "denyAll" "enforce" "parameters" "values")) -}}
+{{- fail (printf "cnrm-chart: %s has unknown field %s. Supported: allowAll, condition, denyAll, enforce, parameters, values" $rl $k) -}}
+{{- end -}}
+{{- end -}}
+{{- $rule := dict -}}
+{{- $kinds := 0 -}}
+{{- range $k := list "allowAll" "denyAll" "enforce" -}}
+{{- if hasKey $r $k -}}
+{{- if not (kindIs "bool" (get $r $k)) -}}
+{{- fail (printf "cnrm-chart: %s.%s must be true or false" $rl $k) -}}
+{{- end -}}
+{{- $kinds = add $kinds 1 -}}
+{{- $_ := set $rule $k (get $r $k) -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $r "values" -}}
+{{- $kinds = add $kinds 1 -}}
+{{- $v := $r.values -}}
+{{- if not (kindIs "map" $v) -}}
+{{- fail (printf "cnrm-chart: %s.values must be an object with allowedValues and/or deniedValues" $rl) -}}
+{{- end -}}
+{{- range $k := keys $v | sortAlpha -}}
+{{- if not (has $k (list "allowedValues" "deniedValues")) -}}
+{{- fail (printf "cnrm-chart: %s.values has unknown field %s. Supported: allowedValues, deniedValues" $rl $k) -}}
+{{- end -}}
+{{- end -}}
+{{- $vo := dict -}}
+{{- range $k := list "allowedValues" "deniedValues" -}}
+{{- if hasKey $v $k -}}
+{{- if not (kindIs "slice" (get $v $k)) -}}
+{{- fail (printf "cnrm-chart: %s.values.%s must be a list of strings" $rl $k) -}}
+{{- end -}}
+{{- $items := list -}}
+{{- range get $v $k -}}
+{{- if not (kindIs "string" .) -}}
+{{- fail (printf "cnrm-chart: %s.values.%s entries must be strings" $rl $k) -}}
+{{- end -}}
+{{- $items = append $items . -}}
+{{- end -}}
+{{- $_ := set $vo $k $items -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $rule "values" $vo -}}
+{{- end -}}
+{{- if gt $kinds 1 -}}
+{{- fail (printf "cnrm-chart: %s accepts only one of values, allowAll, denyAll, or enforce" $rl) -}}
+{{- end -}}
+{{- if and (eq (int $kinds) 0) (not (hasKey $r "parameters")) -}}
+{{- fail (printf "cnrm-chart: %s requires one of values, allowAll, denyAll, enforce, or parameters" $rl) -}}
+{{- end -}}
+{{- if hasKey $r "condition" -}}
+{{- $c := $r.condition -}}
+{{- if not (kindIs "map" $c) -}}
+{{- fail (printf "cnrm-chart: %s.condition must be an object" $rl) -}}
+{{- end -}}
+{{- range $k := keys $c | sortAlpha -}}
+{{- if not (has $k (list "description" "expression" "location" "title")) -}}
+{{- fail (printf "cnrm-chart: %s.condition has unknown field %s. Supported: description, expression, location, title" $rl $k) -}}
+{{- end -}}
+{{- end -}}
+{{- if not $c.expression -}}
+{{- fail (printf "cnrm-chart: %s.condition.expression is required when condition is set" $rl) -}}
+{{- end -}}
+{{- $co := dict -}}
+{{- range $k := keys $c | sortAlpha -}}
+{{- if not (kindIs "string" (get $c $k)) -}}
+{{- fail (printf "cnrm-chart: %s.condition.%s must be a string" $rl $k) -}}
+{{- end -}}
+{{- $_ := set $co $k (get $c $k) -}}
+{{- end -}}
+{{- $_ := set $rule "condition" $co -}}
+{{- end -}}
+{{- if hasKey $r "parameters" -}}
+{{- $p := $r.parameters -}}
+{{- if not (kindIs "map" $p) -}}
+{{- fail (printf "cnrm-chart: %s.parameters must be an object" $rl) -}}
+{{- end -}}
+{{- $po := dict -}}
+{{- range $k := keys $p | sortAlpha -}}
+{{- $val := get $p $k -}}
+{{- if has $k $listParams -}}
+{{- if not (kindIs "slice" $val) -}}
+{{- fail (printf "cnrm-chart: %s.parameters.%s must be a list of strings" $rl $k) -}}
+{{- end -}}
+{{- $items := list -}}
+{{- range $val -}}
+{{- if not (kindIs "string" .) -}}
+{{- fail (printf "cnrm-chart: %s.parameters.%s entries must be strings" $rl $k) -}}
+{{- end -}}
+{{- $items = append $items . -}}
+{{- end -}}
+{{- $_ := set $po $k $items -}}
+{{- else if has $k $intParams -}}
+{{- if not (or (kindIs "float64" $val) (kindIs "int" $val) (kindIs "int64" $val)) -}}
+{{- fail (printf "cnrm-chart: %s.parameters.%s must be an integer" $rl $k) -}}
+{{- end -}}
+{{- $_ := set $po $k (int64 $val) -}}
+{{- else if has $k $stringParams -}}
+{{- if not (kindIs "string" $val) -}}
+{{- fail (printf "cnrm-chart: %s.parameters.%s must be a string" $rl $k) -}}
+{{- end -}}
+{{- $_ := set $po $k $val -}}
+{{- else if eq $k "allowAnyGKEPath" -}}
+{{- if not (kindIs "bool" $val) -}}
+{{- fail (printf "cnrm-chart: %s.parameters.allowAnyGKEPath must be true or false" $rl) -}}
+{{- end -}}
+{{- $_ := set $po $k $val -}}
+{{- else -}}
+{{- fail (printf "cnrm-chart: %s.parameters has unknown field %s. Supported: allowAnyGKEPath, allowPaths, allowedAWSAccountIDs, allowedDataSources, allowedDomains, allowedEgressFQDNs, allowedEncryptions, allowedMemberSubjects, allowedParents, allowedPreviewFeatures, allowedPrincipalSets, allowedProviders, allowedRetentionDurationSeconds, allowedRetentionPeriods, allowedSchemes, allowedServiceList, allowedServices, defaultAWSProvider, defaultXMLServiceProvider, deniedEditions, enforcedProjects, minimumDestroyScheduleDurationInDays, nonFIPSMachineTypes" $rl $k) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $rule "parameters" $po -}}
+{{- end -}}
+{{- $rules = append $rules $rule -}}
+{{- end -}}
+{{- if hasKey $in "rules" -}}
+{{- $_ := set $out "rules" $rules -}}
+{{- end -}}
+{{- if not $out -}}
+{{- fail (printf "cnrm-chart: %s needs inheritFromParent, reset, or rules" $label) -}}
+{{- end -}}
+{{- toYaml $out -}}
 {{- end -}}

@@ -63,6 +63,7 @@ Before using this chart, ensure you have:
 - Cloud DNS
 - gkeHub (Fleet)
 - SSL Policies
+- Organization Policies (`OrgPolicyPolicy`)
 - Cloud Monitoring
 - Cloud SQL
 - Logging Buckets
@@ -139,8 +140,11 @@ The chart includes example values files demonstrating different deployment scena
 - **[Production Multi-Region](./examples/02-production-multi-region.yaml)** - Production setup with high availability across regions
 - **[Shared VPC Service Project](./examples/03-shared-vpc-service-project.yaml)** - Service project using Shared VPC from a host project
 - **[Complete Infrastructure](./examples/04-complete-infrastructure.yaml)** - Comprehensive reference implementation with all major features
+- **[Monitoring, routing, NAT, and compute](./examples/05-monitoring-routing-and-compute.yaml)** - Uptime check, a Slack channel with its token from `externalSecrets`, routes, Cloud NAT, snapshot policy, and a VM
 - **[IAM, Pub/Sub, logging, and asset feeds](./examples/07-iam-pubsub-logging-and-assets.yaml)** - Custom roles, workload identity, Pub/Sub push, log sinks, and asset feeds
 - **[Regional log bucket and views](./examples/08-regional-log-bucket-and-views.yaml)** - Log bucket with retention, filtered views and their IAM grants, and a repointed `_Default` sink
+- **[Organization policy](./examples/09-org-policy.yaml)** - Project policies: Vertex AI structured outputs, boolean and list constraints, `dryRunSpec`, and `reset`
+- **[Cloud IDS](./examples/10-cloud-ids.yaml)** - A Cloud IDS endpoint with the private services access it needs
 
 See the [examples README](./examples/README.md) for detailed documentation on each example, use cases, and patterns demonstrated.
 
@@ -158,6 +162,15 @@ Run the render tests (needs only `helm`):
 $ tests/run.sh
 ```
 
+Check the rendered resources of the defaults and of every example against the Config Connector CRDs. This finds a field the CRD does not have (Config Connector would silently drop it) and a required field that is not set, which the render tests cannot. It needs network access and two Python packages:
+
+```console
+$ python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
+$ .venv/bin/python tests/validate-crds.py
+```
+
+The CRDs are fetched for one Config Connector release, `v1.161.0` by default. Set `KCC_VERSION` to check against another, and `GITHUB_TOKEN` to avoid GitHub's anonymous rate limit. A resource whose CRD is missing at that release (an older Config Connector than the chart needs) fails the check. CI runs both tests. A schema check cannot tell that a reference points at the wrong name, so read the rendered references of a new example.
+
 ## Configuration
 
 The [values.yaml](./values.yaml) file contains all configurable options with detailed comments. Key sections include:
@@ -170,7 +183,7 @@ The [values.yaml](./values.yaml) file contains all configurable options with det
 - **Pub/Sub** - Topics and subscriptions, including push, dead letter, and IAM
 - **DNS** - Managed zones and record sets
 - **Monitoring & Logging** - Alert policies, log buckets, log views, log sinks, and asset feeds
-- **Security** - Firewall rules, security policies, SSL policies
+- **Security** - Firewall rules, security policies, SSL policies, organization policies
 
 ## Important Notes
 
@@ -201,6 +214,31 @@ The [values.yaml](./values.yaml) file contains all configurable options with det
 - `existing: true` is for a view Cloud Logging already provides, such as `_AllLogs`. Config Connector cannot grant on a view it does not manage, so each grant renders as a project-level `IAMPolicyMember` with the condition `resource.name == "<view path>"`. Google allows 20 conditional bindings per role and principal.
 - Restricted fields are not part of the `LoggingLogBucket` resource. Set them with `gcloud logging buckets create|update --restricted-fields=...` (an update replaces the whole list). The chart leaves them alone. A bucket with restricted fields cannot be queried in Observability Analytics, and a linked BigQuery dataset ignores them.
 - Do not set `locked: true` on a bucket until its retention policy is final. Locking cannot be undone.
+
+### Organization policies
+
+- `orgPolicy` renders [`OrgPolicyPolicy`](https://cloud.google.com/config-connector/docs/reference/resource-docs/orgpolicy/orgpolicypolicy) (the v2 Organization Policy API). The parent defaults to the chart's project. `folderRef` and `organizationRef` are available, but org-wide policy normally lives outside this chart, so a project policy is the intended use.
+- The chart does not render `OrgPolicyCustomConstraint` (it defines new constraints, and an organization can only be its parent) or the legacy `ResourceManagerPolicy`. Nothing here needs them.
+- Config Connector replaces the whole policy at the parent. A rule that already exists there (set in the console or with `gcloud`) and is missing from `orgPolicy` is removed. Read it first with `gcloud org-policies describe <constraint> --project=<id>`.
+- `inheritFromParent` is passed through as written. Unset means `false` to the API: the policy becomes the root, and what the parent allows stops applying. Set it to `true` to add to the parent's rules.
+- The default deletion policy is `abandon`. With `allowResourceDeletion: true`, removing the entry deletes the policy and the constraint goes back to its default. For `vertexai.allowedPartnerModelFeatures` that means structured outputs stop working.
+- `dryRunSpec` takes the same fields as `spec` and only audits. Try a change there before moving it into `spec`.
+- The Config Connector service account needs `roles/orgpolicy.policyAdmin` on the parent, `orgpolicy.googleapis.com` has to be enabled on the project Config Connector bills, and the cluster needs a Config Connector release that has the `OrgPolicyPolicy` CRD.
+- Scenarios, all in `examples/09-org-policy.yaml`:
+
+  | Scenario | Fields |
+  | --- | --- |
+  | Allow Claude structured outputs on Vertex AI | `values.allowedValues` with one `publishers/anthropic/models/<model>:structured_outputs` entry per model, `inheritFromParent: true` |
+  | Turn a boolean constraint on | `rules: [{enforce: true}]` |
+  | Turn it on, exempt tagged resources | a rule with `condition` (tag match) and `enforce: false`, plus one unconditional `enforce: true` |
+  | Allow only listed values (locations, services, models) | `rules[].values.allowedValues`, `inheritFromParent: false` for a root policy or `true` to add to the parent |
+  | Block everything, or lift a block | `rules: [{denyAll: true}]` or `[{allowAll: true}]` |
+  | Audit before enforcing | `dryRunSpec` instead of `spec` |
+  | Go back to Google's default | `spec: {reset: true}` |
+  | Managed constraint (`*.managed.*`) | `rules: [{enforce: true, parameters: {...}}]` |
+  | Same constraint on another project | `projectRef` with `name` set to keep the Kubernetes name unique |
+
+- `vertexai.allowedPartnerModelFeatures` allows `structured_outputs` for named Claude models on Vertex AI (first scenario in the example). The constraint only enables the feature. It does not check what a JSON schema holds, so keep customer data out of schemas sent to a model provider.
 
 ### Testing & Compatibility
 

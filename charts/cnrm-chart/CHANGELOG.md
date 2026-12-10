@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `orgPolicy`: [`OrgPolicyPolicy`](https://cloud.google.com/config-connector/docs/reference/resource-docs/orgpolicy/orgpolicypolicy). Every field of the resource is available: `spec` and `dryRunSpec` (`inheritFromParent`, `reset`, `rules[]` with `values`, `allowAll`, `denyAll`, `enforce`, `condition`, and `parameters`) and a `projectRef`, `folderRef`, or `organizationRef` parent, which defaults to the chart's project (the bare project ID). `constraint` is the policy name in Google Cloud and accepts a `constraints/` prefix. `name`, `resourceID`, `customAnnotations`, and `allowResourceDeletion` follow the other resources. Unknown fields, wrong types, and a rule that sets more than one of `values`, `allowAll`, `denyAll`, and `enforce` fail the render. Config Connector replaces the whole policy at the parent, and `inheritFromParent` is not defaulted. See the README before using it on a project that already has a policy.
+- `examples/09-org-policy.yaml`: nine scenarios on a project: allowing Claude `structured_outputs` on Vertex AI through `constraints/vertexai.allowedPartnerModelFeatures`, a boolean constraint, a boolean constraint with a tag exemption, a list with a value group (`in:us-locations`), `denyAll`, `allowAll` on another project, an audit-only `dryRunSpec`, `reset`, and a managed constraint with `parameters`.
+- `examples/10-cloud-ids.yaml`: a Cloud IDS endpoint (`ids`) with the private services access it needs (`staticIp` and `snc`).
+- `examples/05-monitoring-routing-and-compute.yaml`: a Slack notification channel whose token comes from `externalSecrets`.
+- `tests/run.sh`: render tests for `orgPolicy`, including every rule and `parameters` field and each validation failure, and for `ids`, `snc`, `dns`, and `externalSecrets`.
+- `tests/validate-crds.py` (with `tests/requirements.txt`): renders the defaults and every example and checks each Config Connector resource against its CRD for one Config Connector release (`v1.161.0`, or `KCC_VERSION`). It reports a field the CRD does not have, a wrong type, a missing required field, and a kind or `apiVersion` that release does not serve. It needs network access and two Python packages (`jsonschema`, `PyYAML`). CI runs it, and `tests/run.sh`, on pull requests and before every release. The `kubectl apply --dry-run=client` step, which could not fail, is removed.
+
+### Changed
+
+- Missing required values now fail the render with a message instead of producing a resource Config Connector rejects: `ids` (`name`, `networkRefName` or `sharedVpc`, `severity`, `location`), `snc` (`name`, `networkRefName` or `sharedVpc`, `reservedPeeringRanges`, `service`), `dns.zone` (`name`) and its records, `dns.record` (`name`, `type`, `dnsZone`), a DNS record without `rrdatas` or `computeAddress`, and `externalSecrets` (`secretName`, and `secretKey` and `remoteSecretKey` in each `data` entry). Only input that already rendered an unusable resource is rejected. `refreshInterval`, `secretStoreName`, `secretStoreKind`, and `secretCreationPolicy` stay optional.
+- `monitoring[].notificationChannel[].displayName` is no longer rendered. `MonitoringNotificationChannel` has no such field in the CRD (Config Connector v1.161.0), so the API server dropped it or flagged it, and it never reached Google Cloud. Alert policies and uptime checks keep their `displayName`. Nothing in `cl-deploy` set it.
+
+### Fixed
+
+- The `values.yaml` Slack notification channel sample used `sensitiveLabels.auth_token` and `displayName`. The CRD has `authToken` and no channel `displayName`, so a copy of the sample lost the token. The sample is corrected.
+- `LoggingLogView` in v1.10.0 had no parent. The CRD requires exactly one of `projectRef`, `folderRef`, `organizationRef`, and `billingAccountRef`, and every view rendered by v1.10.0 (declared under `logging.logBucket[]` or in `logging.logView`) set none, so Config Connector's CRD does not accept it. If you applied v1.10.0 with views, upgrade to the release with this fix. Nothing else in v1.10.0 is affected, and a release without views renders as before. A view under a bucket now takes the bucket's parent. A top-level view takes an explicit parent first, then one derived from `bucketRef.external` (`projects/`, `folders/`, `organizations/`, and `billingAccounts/` paths), then the parent of a bucket in this chart, then the chart's project. A `bucketRef` with a `namespace` or an unrecognized path gets no default, so set a parent there. An explicit parent always wins. Rendered output changes only for views, such as the ones in `examples/08-regional-log-bucket-and-views.yaml`. Confirmed against the CRD at Config Connector v1.161.0, not yet against a live cluster.
+
+The rendered output of the defaults and of every earlier example is identical, except for the views above and the Slack channel added to example 05.
+
 ## [v1.10.0] - 2026-12-10
 
 ### Added

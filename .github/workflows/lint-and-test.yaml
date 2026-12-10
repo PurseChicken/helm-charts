@@ -74,6 +74,14 @@ jobs:
             bash "charts/${{ matrix.chart }}/tests/run.sh"
           fi
 
-      - name: Validate Chart Schema
+      - name: Validate Rendered Resources Against CRDs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          helm template test-release charts/${{ matrix.chart }} | kubectl apply --dry-run=client -f - || true
+          # Checks every rendered Config Connector resource against the CRDs of the
+          # oldest supported Config Connector release (KCC_VERSION in the script).
+          if [ -f "charts/${{ matrix.chart }}/tests/validate-crds.py" ]; then
+            python3 -m venv "$RUNNER_TEMP/crd-venv"
+            "$RUNNER_TEMP/crd-venv/bin/pip" install --quiet -r "charts/${{ matrix.chart }}/tests/requirements.txt"
+            "$RUNNER_TEMP/crd-venv/bin/python" "charts/${{ matrix.chart }}/tests/validate-crds.py"
+          fi

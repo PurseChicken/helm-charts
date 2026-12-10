@@ -185,7 +185,9 @@ expect_line LoggingLogView $V '  filter: "NOT LOG_ID(\"postgres.log\")"'
 expect_line LoggingLogView $V '    cnrm.cloud.google.com/project-id: p1'
 expect_line LoggingLogView $V '    cnrm.cloud.google.com/deletion-policy: "abandon"'
 expect_no_line LoggingLogView $V '  location: "eu"'
-expect_no_line LoggingLogView $V '  projectRef:'
+# The CRD requires one parent ref, so a view in a project bucket carries this project.
+expect_line LoggingLogView $V '  projectRef:'
+expect_line LoggingLogView $V '    external: "p1"'
 expect_line LoggingLogView p1-eu-logs-postgres '  filter: "LOG_ID(\"postgres.log\")"'
 expect_line LoggingLogView p1-eu-logs-custom-id '  resourceID: "renamed"'
 expect_line LoggingLogView p1-eu-logs-custom-id '  location: "eu"'
@@ -499,6 +501,75 @@ logging:
         - description: no name
 EOF
 )" "log view requires name"
+
+# ---------------------------------------------------------------------------
+case_ "views: parent ref is always set (the CRD requires exactly one)"
+f=$(values vparent <<'EOF2'
+projectName: p1
+logging:
+  logBucket:
+    - name: in-project
+      location: eu
+      view:
+        - name: v
+    - name: in-other-project
+      location: eu
+      projectRef:
+        external: projects/other
+    - name: folder-default
+      resourceID: _Default
+      location: global
+      folderRef:
+        external: folders/9
+  logView:
+    - name: from-chart-bucket
+      bucketRefName: in-other-project
+    - name: from-chart-folder
+      bucketRefName: folder-default
+    - name: not-in-chart
+      bucketRefName: elsewhere
+    - name: path-project
+      bucketRef:
+        external: projects/ext/locations/global/buckets/_Default
+    - name: path-folder
+      bucketRef:
+        external: folders/7/locations/global/buckets/_Default
+    - name: path-org
+      bucketRef:
+        external: organizations/55/locations/global/buckets/_Default
+    - name: path-billing
+      bucketRef:
+        external: billingAccounts/AAAA-BBBB/locations/global/buckets/_Default
+    - name: path-unknown
+      bucketRef:
+        external: something/else
+    - name: other-namespace
+      bucketRef:
+        name: remote
+        namespace: other-ns
+    - name: explicit-wins
+      bucketRefName: in-project
+      projectRef:
+        external: projects/explicit
+EOF2
+)
+render "$f"
+expect_line LoggingLogView p1-in-project-v '    external: "p1"'
+expect_line LoggingLogView p1-in-other-project-from-chart-bucket '    external: "projects/other"'
+expect_line LoggingLogView p1-folder-default-from-chart-folder '  folderRef:'
+expect_line LoggingLogView p1-folder-default-from-chart-folder '    external: "folders/9"'
+expect_line LoggingLogView p1-elsewhere-not-in-chart '    external: "p1"'
+expect_line LoggingLogView p1-default-path-project '    external: "ext"'
+expect_line LoggingLogView p1-default-path-folder '    external: "folders/7"'
+expect_line LoggingLogView p1-default-path-org '  organizationRef:'
+expect_line LoggingLogView p1-default-path-org '    external: "organizations/55"'
+expect_line LoggingLogView p1-default-path-billing '  billingAccountRef:'
+expect_line LoggingLogView p1-default-path-billing '    external: "AAAA-BBBB"'
+# No guess when the bucket's project is not known.
+expect_no_line LoggingLogView p1-something-path-unknown '  projectRef:'
+expect_no_line LoggingLogView p1-remote-other-namespace '  projectRef:'
+expect_line LoggingLogView p1-in-project-explicit-wins '    external: "projects/explicit"'
+expect_no_line LoggingLogView p1-in-project-explicit-wins '    external: "p1"'
 
 # ---------------------------------------------------------------------------
 case_ "members: expansion for iam, pubsub, and views"
@@ -844,6 +915,750 @@ EOF2
 )
 render "$f"
 expect_line LoggingLogView p1-o-v '    external: "organizations/123"'
+
+# ---------------------------------------------------------------------------
+case_ "orgPolicy: nothing renders unless it is set"
+render /dev/null
+expect_count OrgPolicyPolicy 0
+
+case_ "orgPolicy: Vertex AI structured outputs on the chart's project"
+f=$(values op1 <<'EOF'
+projectName: p1
+orgPolicy:
+  - constraint: vertexai.allowedPartnerModelFeatures
+    spec:
+      inheritFromParent: true
+      rules:
+        - values:
+            allowedValues:
+              - publishers/anthropic/models/claude-opus-5-5:structured_outputs
+              - publishers/anthropic/models/claude-sonnet-5-5:structured_outputs
+EOF
+)
+render "$f"
+expect_count OrgPolicyPolicy 1
+OP=p1-vertexai-allowedpartnermodelfeatures
+expect_line OrgPolicyPolicy $OP 'apiVersion: orgpolicy.cnrm.cloud.google.com/v1beta1'
+expect_line OrgPolicyPolicy $OP '  resourceID: "vertexai.allowedPartnerModelFeatures"'
+expect_line OrgPolicyPolicy $OP '    cnrm.cloud.google.com/deletion-policy: "abandon"'
+expect_no_line OrgPolicyPolicy $OP '    cnrm.cloud.google.com/project-id: p1'
+# OrgPolicyPolicy takes the bare project ID, not projects/<id>.
+expect_line OrgPolicyPolicy $OP '  projectRef:'
+expect_line OrgPolicyPolicy $OP '    external: "p1"'
+expect_line OrgPolicyPolicy $OP '  spec:'
+expect_line OrgPolicyPolicy $OP '    inheritFromParent: true'
+expect_line OrgPolicyPolicy $OP '        - publishers/anthropic/models/claude-opus-5-5:structured_outputs'
+expect_line OrgPolicyPolicy $OP '        - publishers/anthropic/models/claude-sonnet-5-5:structured_outputs'
+expect_no_line OrgPolicyPolicy $OP '  dryRunSpec:'
+expect_no_line OrgPolicyPolicy $OP '    reset: false'
+
+case_ "orgPolicy: constraints/ prefix, name, deletion, annotations, resourceID"
+f=$(values op2 <<'EOF'
+projectName: p1
+allowResourceDeletion: true
+orgPolicy:
+  - constraint: constraints/vertexai.allowedPartnerModelFeatures
+    customAnnotations:
+      owner: ops
+    spec:
+      rules:
+        - allowAll: true
+  - name: kept
+    constraint: compute.disableSerialPortAccess
+    resourceID: constraints-override
+    allowResourceDeletion: false
+    spec:
+      rules:
+        - enforce: false
+EOF
+)
+render "$f"
+expect_count OrgPolicyPolicy 2
+expect_line OrgPolicyPolicy p1-vertexai-allowedpartnermodelfeatures '  resourceID: "vertexai.allowedPartnerModelFeatures"'
+expect_line OrgPolicyPolicy p1-vertexai-allowedpartnermodelfeatures '    cnrm.cloud.google.com/deletion-policy: "none"'
+expect_line OrgPolicyPolicy p1-vertexai-allowedpartnermodelfeatures '    owner: "ops"'
+expect_line OrgPolicyPolicy p1-vertexai-allowedpartnermodelfeatures '    - allowAll: true'
+expect_line OrgPolicyPolicy p1-kept '  resourceID: "constraints-override"'
+expect_line OrgPolicyPolicy p1-kept '    cnrm.cloud.google.com/deletion-policy: "abandon"'
+# An explicit false is a value, not an absent field.
+expect_line OrgPolicyPolicy p1-kept '    - enforce: false'
+
+case_ "orgPolicy: parents"
+f=$(values op3 <<'EOF'
+projectName: p1
+orgPolicy:
+  - name: by-external
+    constraint: a.b
+    projectRef:
+      external: other-project
+    spec: {inheritFromParent: true}
+  - name: by-name
+    constraint: a.b
+    projectRef:
+      name: other-project
+      namespace: other-ns
+      kind: Project
+    spec: {inheritFromParent: true}
+  - name: folder-external
+    constraint: a.b
+    folderRef:
+      external: "8675309"
+    spec: {inheritFromParent: true}
+  - name: folder-name
+    constraint: a.b
+    folderRef:
+      name: my-folder
+      namespace: other-ns
+    spec: {inheritFromParent: true}
+  - name: org
+    constraint: a.b
+    organizationRef:
+      external: "1234567890"
+    spec: {inheritFromParent: true}
+EOF
+)
+render "$f"
+expect_count OrgPolicyPolicy 5
+expect_line OrgPolicyPolicy p1-by-external '    external: "other-project"'
+expect_line OrgPolicyPolicy p1-by-name '    name: other-project'
+expect_line OrgPolicyPolicy p1-by-name '    namespace: other-ns'
+expect_line OrgPolicyPolicy p1-by-name '    kind: Project'
+expect_no_line OrgPolicyPolicy p1-by-name '    external: "p1"'
+expect_line OrgPolicyPolicy p1-folder-external '  folderRef:'
+expect_line OrgPolicyPolicy p1-folder-external '    external: "8675309"'
+expect_no_line OrgPolicyPolicy p1-folder-external '  projectRef:'
+expect_line OrgPolicyPolicy p1-folder-name '    name: my-folder'
+expect_line OrgPolicyPolicy p1-folder-name '    namespace: other-ns'
+expect_line OrgPolicyPolicy p1-org '  organizationRef:'
+expect_line OrgPolicyPolicy p1-org '    external: "1234567890"'
+expect_no_line OrgPolicyPolicy p1-org '  projectRef:'
+
+case_ "orgPolicy: every rule field, spec and dryRunSpec"
+f=$(values op4 <<'EOF'
+projectName: p1
+orgPolicy:
+  - name: all-fields
+    constraint: x.y
+    spec:
+      inheritFromParent: false
+      rules:
+        - values:
+            allowedValues: [a, b]
+            deniedValues: []
+          condition:
+            expression: "resource.matchTag('1/env', 'prod')"
+            title: Prod only
+            description: Tagged prod
+            location: values.yaml
+        - denyAll: false
+    dryRunSpec:
+      reset: false
+      rules:
+        - enforce: true
+          parameters:
+            allowAnyGKEPath: true
+            allowPaths: [p1]
+            allowedAWSAccountIDs: ["123456789012"]
+            allowedDataSources: [d]
+            allowedDomains: ["@example.com"]
+            allowedEgressFQDNs: [e.example.com]
+            allowedEncryptions: [AES]
+            allowedMemberSubjects: [m]
+            allowedParents: [organizations/1]
+            allowedPreviewFeatures: [f]
+            allowedPrincipalSets: [ps]
+            allowedProviders: [pr]
+            allowedRetentionDurationSeconds: 1000000
+            allowedRetentionPeriods: [P1D]
+            allowedSchemes: [https]
+            allowedServiceList: [sl]
+            allowedServices: [s]
+            defaultAWSProvider: aws
+            defaultXMLServiceProvider: xml
+            deniedEditions: [ENTERPRISE]
+            enforcedProjects: [p]
+            minimumDestroyScheduleDurationInDays: 7
+            nonFIPSMachineTypes: [n1]
+  - name: dry-only
+    constraint: x.z
+    dryRunSpec:
+      rules:
+        - allowAll: true
+  - name: resets
+    constraint: x.r
+    spec:
+      reset: true
+EOF
+)
+render "$f"
+expect_count OrgPolicyPolicy 3
+A=p1-all-fields
+expect_line OrgPolicyPolicy $A '    inheritFromParent: false'
+expect_line OrgPolicyPolicy $A '        allowedValues:'
+expect_line OrgPolicyPolicy $A '        deniedValues: []'
+expect_line OrgPolicyPolicy $A '        expression: resource.matchTag('"'"'1/env'"'"', '"'"'prod'"'"')'
+expect_line OrgPolicyPolicy $A '        title: Prod only'
+expect_line OrgPolicyPolicy $A '        description: Tagged prod'
+expect_line OrgPolicyPolicy $A '        location: values.yaml'
+expect_line OrgPolicyPolicy $A '    - denyAll: false'
+expect_line OrgPolicyPolicy $A '  dryRunSpec:'
+expect_line OrgPolicyPolicy $A '    reset: false'
+expect_line OrgPolicyPolicy $A '    - enforce: true'
+expect_line OrgPolicyPolicy $A '        allowAnyGKEPath: true'
+expect_line OrgPolicyPolicy $A '        allowedAWSAccountIDs:'
+expect_line OrgPolicyPolicy $A '        - "123456789012"'
+expect_line OrgPolicyPolicy $A '        - '"'"'@example.com'"'"
+# Integers must not render in scientific notation (1e+06).
+expect_line OrgPolicyPolicy $A '        allowedRetentionDurationSeconds: 1000000'
+expect_line OrgPolicyPolicy $A '        minimumDestroyScheduleDurationInDays: 7'
+expect_line OrgPolicyPolicy $A '        defaultAWSProvider: aws'
+expect_line OrgPolicyPolicy $A '        defaultXMLServiceProvider: xml'
+expect_line OrgPolicyPolicy $A '        nonFIPSMachineTypes:'
+expect_no_line OrgPolicyPolicy p1-dry-only '  spec:'
+expect_line OrgPolicyPolicy p1-dry-only '  dryRunSpec:'
+expect_line OrgPolicyPolicy p1-resets '    reset: true'
+expect_no_line OrgPolicyPolicy p1-resets '    rules:'
+
+case_ "orgPolicy: scenarios (examples/09)"
+render "$CHART_DIR/examples/09-org-policy.yaml"
+expect_count OrgPolicyPolicy 10
+S=ex09-sample
+# Vertex AI structured outputs: one allowedValues entry per model, inheriting the parent.
+expect_line OrgPolicyPolicy $S-vertexai-allowedpartnermodelfeatures '    inheritFromParent: true'
+expect_line OrgPolicyPolicy $S-vertexai-allowedpartnermodelfeatures '        - publishers/anthropic/models/claude-opus-5-5:structured_outputs'
+expect_line OrgPolicyPolicy $S-vertexai-allowedpartnermodelfeatures '        - publishers/anthropic/models/claude-sonnet-5-5:structured_outputs'
+# Boolean, enforced.
+expect_line OrgPolicyPolicy $S-compute-disableserialportaccess '    - enforce: true'
+# Boolean with a tag exemption: a conditional enforce: false and one unconditional enforce: true.
+expect_line OrgPolicyPolicy $S-storage-uniformbucketlevelaccess '    - enforce: true'
+expect_line OrgPolicyPolicy $S-storage-uniformbucketlevelaccess '        expression: resource.matchTag('"'"'123456789012/environment'"'"', '"'"'sandbox'"'"')'
+expect_line OrgPolicyPolicy $S-storage-uniformbucketlevelaccess '      enforce: false'
+# List with a value group, as the root of the hierarchy.
+expect_line OrgPolicyPolicy $S-gcp-resourcelocations '    inheritFromParent: false'
+expect_line OrgPolicyPolicy $S-gcp-resourcelocations '        - in:us-locations'
+# denyAll, and allowAll on another project, with the same constraint and distinct names.
+expect_line OrgPolicyPolicy $S-compute-vmexternalipaccess '    - denyAll: true'
+expect_line OrgPolicyPolicy $S-compute-vmexternalipaccess '    external: "ex09-sample"'
+expect_line OrgPolicyPolicy $S-sandbox-vm-external-ip '  resourceID: "compute.vmExternalIpAccess"'
+expect_line OrgPolicyPolicy $S-sandbox-vm-external-ip '    external: "ex09-sandbox"'
+expect_line OrgPolicyPolicy $S-sandbox-vm-external-ip '    - allowAll: true'
+# Dry run only, and reset.
+expect_line OrgPolicyPolicy $S-gcp-restrictserviceusage '  dryRunSpec:'
+expect_no_line OrgPolicyPolicy $S-gcp-restrictserviceusage '  spec:'
+expect_line OrgPolicyPolicy $S-sql-restrictpublicip '    reset: true'
+# Managed constraint with parameters.
+expect_line OrgPolicyPolicy $S-essentialcontacts-managed-allowedcontactdomains '        allowedDomains:'
+expect_line OrgPolicyPolicy $S-essentialcontacts-managed-allowedcontactdomains '        - '"'"'@example.com'"'"
+
+case_ "orgPolicy: validation"
+expect_fail "$(values opf1 <<'EOF'
+orgPolicy:
+  - spec: {inheritFromParent: true}
+EOF
+)" "orgPolicy requires constraint"
+expect_fail "$(values opf2 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+EOF
+)" "orgPolicy a.b requires spec or dryRunSpec"
+expect_fail "$(values opf3 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {inheritFromParent: true}
+    projectRef: {external: p}
+    folderRef: {external: "1"}
+EOF
+)" "accepts only one of projectRef, folderRef, or organizationRef"
+expect_fail "$(values opf4 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {inheritFromParent: true}
+    organizationRef: {name: org}
+EOF
+)" "organizationRef accepts external only"
+expect_fail "$(values opf5 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {inheritFromParent: true}
+    organizationRef: {foo: 1}
+EOF
+)" "organizationRef requires external"
+expect_fail "$(values opf6 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {inheritFromParent: true}
+    projectRef: {kind: Project}
+EOF
+)" "projectRef requires external or name"
+expect_fail "$(values opf7 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {inheritFromParent: true}
+    customAnnotations:
+      cnrm.cloud.google.com/deletion-policy: none
+EOF
+)" "customAnnotations cannot set"
+expect_fail "$(values opf8 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {inheritFromParent: true}
+  - constraint: a.b
+    spec: {inheritFromParent: true}
+EOF
+)" "another orgPolicy entry already uses"
+expect_fail "$(values opf9 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {}
+EOF
+)" "needs inheritFromParent, reset, or rules"
+expect_fail "$(values opf10 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {inheritFromParen: true}
+EOF
+)" "has unknown field inheritFromParen"
+expect_fail "$(values opf11 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec: {inheritFromParent: "true"}
+EOF
+)" "inheritFromParent must be true or false"
+expect_fail "$(values opf12 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules: {values: {allowedValues: [a]}}
+EOF
+)" "spec.rules must be a list"
+expect_fail "$(values opf13 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      reset: true
+      rules:
+        - allowAll: true
+EOF
+)" "reset: true needs empty rules"
+expect_fail "$(values opf14 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      reset: true
+      inheritFromParent: true
+EOF
+)" "reset: true needs empty rules"
+expect_fail "$(values opf15 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - allowAll: true
+          denyAll: false
+EOF
+)" "accepts only one of values, allowAll, denyAll, or enforce"
+expect_fail "$(values opf16 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - values: {allowedValues: [a]}
+          enforce: true
+EOF
+)" "accepts only one of values, allowAll, denyAll, or enforce"
+expect_fail "$(values opf17 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - condition: {expression: "true"}
+EOF
+)" "requires one of values, allowAll, denyAll, enforce, or parameters"
+expect_fail "$(values opf18 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - allowAl: true
+EOF
+)" "rules[0] has unknown field allowAl"
+expect_fail "$(values opf19 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - allowAll: "yes"
+EOF
+)" "allowAll must be true or false"
+expect_fail "$(values opf20 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - values: {allowedValue: [a]}
+EOF
+)" "values has unknown field allowedValue"
+expect_fail "$(values opf21 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - values: {allowedValues: a}
+EOF
+)" "values.allowedValues must be a list of strings"
+expect_fail "$(values opf22 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - values: {allowedValues: [1]}
+EOF
+)" "values.allowedValues entries must be strings"
+expect_fail "$(values opf23 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - allowAll: true
+          condition: {title: no expression}
+EOF
+)" "condition.expression is required"
+expect_fail "$(values opf24 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - allowAll: true
+          condition: {expression: "true", titel: typo}
+EOF
+)" "condition has unknown field titel"
+expect_fail "$(values opf25 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - enforce: true
+          parameters: {allowedDomain: [x]}
+EOF
+)" "parameters has unknown field allowedDomain"
+expect_fail "$(values opf26 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - enforce: true
+          parameters: {allowedDomains: x}
+EOF
+)" "parameters.allowedDomains must be a list of strings"
+expect_fail "$(values opf27 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - enforce: true
+          parameters: {allowedRetentionDurationSeconds: "3600"}
+EOF
+)" "parameters.allowedRetentionDurationSeconds must be an integer"
+expect_fail "$(values opf28 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - enforce: true
+          parameters: {allowAnyGKEPath: "true"}
+EOF
+)" "parameters.allowAnyGKEPath must be true or false"
+expect_fail "$(values opf29 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    spec:
+      rules:
+        - enforce: true
+          parameters: {defaultAWSProvider: 1}
+EOF
+)" "parameters.defaultAWSProvider must be a string"
+expect_fail "$(values opf30 <<'EOF'
+orgPolicy:
+  - constraint: a.b
+    dryRunSpec:
+      rules:
+        - allowAll: true
+          denyAll: true
+EOF
+)" "dryRunSpec.rules[0] accepts only one of"
+
+# ---------------------------------------------------------------------------
+case_ "ids: renders, and rejects what the CRD requires being unset"
+f=$(values ids <<'YAML'
+projectName: p1
+ids:
+  - name: e1
+    networkRefName: n1
+    severity: LOW
+    location: us-central1-a
+    threatExceptions: [T1, T2]
+  - name: e2
+    sharedVpc:
+      hostProject: host1
+      network: shared-net
+    severity: HIGH
+    location: us-east1-b
+YAML
+)
+render "$f"
+expect_count CloudIDSEndpoint 2
+expect_line CloudIDSEndpoint p1-e1 '  resourceID: e1'
+expect_line CloudIDSEndpoint p1-e1 '    name: p1-n1'
+expect_line CloudIDSEndpoint p1-e1 '  severity: LOW'
+expect_line CloudIDSEndpoint p1-e1 '  location: us-central1-a'
+expect_line CloudIDSEndpoint p1-e1 '    - T1'
+expect_line CloudIDSEndpoint p1-e2 '    external: projects/host1/global/networks/shared-net'
+expect_no_line CloudIDSEndpoint p1-e2 'threatExceptions:'
+expect_fail "$(values ids_noname <<'YAML'
+projectName: p1
+ids:
+  - networkRefName: n1
+    severity: LOW
+    location: z
+YAML
+)" "ids requires name"
+expect_fail "$(values ids_nonet <<'YAML'
+projectName: p1
+ids:
+  - name: e1
+    severity: LOW
+    location: z
+YAML
+)" "ids e1 requires networkRefName or sharedVpc"
+expect_fail "$(values ids_nosev <<'YAML'
+projectName: p1
+ids:
+  - name: e1
+    networkRefName: n1
+    location: z
+YAML
+)" "ids e1 requires severity"
+expect_fail "$(values ids_noloc <<'YAML'
+projectName: p1
+ids:
+  - name: e1
+    networkRefName: n1
+    severity: LOW
+YAML
+)" "ids e1 requires location"
+
+# ---------------------------------------------------------------------------
+case_ "snc: renders, and rejects what the CRD requires being unset"
+f=$(values snc <<'YAML'
+projectName: p1
+snc:
+  - name: c1
+    networkRefName: n1
+    reservedPeeringRanges:
+      - name: r1
+    service: servicenetworking.googleapis.com
+YAML
+)
+render "$f"
+expect_line ServiceNetworkingConnection p1-c1 '    name: p1-n1'
+expect_line ServiceNetworkingConnection p1-c1 '    - name: p1-r1'
+expect_line ServiceNetworkingConnection p1-c1 '  service: servicenetworking.googleapis.com'
+expect_fail "$(values snc_noname <<'YAML'
+projectName: p1
+snc:
+  - networkRefName: n1
+YAML
+)" "snc requires name"
+expect_fail "$(values snc_nonet <<'YAML'
+projectName: p1
+snc:
+  - name: c1
+    reservedPeeringRanges: [{name: r1}]
+    service: s
+YAML
+)" "snc c1 requires networkRefName or sharedVpc"
+expect_fail "$(values snc_noranges <<'YAML'
+projectName: p1
+snc:
+  - name: c1
+    networkRefName: n1
+    service: s
+YAML
+)" "snc c1 requires reservedPeeringRanges"
+expect_fail "$(values snc_nosvc <<'YAML'
+projectName: p1
+snc:
+  - name: c1
+    networkRefName: n1
+    reservedPeeringRanges: [{name: r1}]
+YAML
+)" "snc c1 requires service"
+
+# ---------------------------------------------------------------------------
+case_ "dns: renders, and rejects records that cannot be valid"
+f=$(values dns <<'YAML'
+projectName: p1
+staticIp:
+  - name: lb
+    location: global
+dns:
+  zone:
+    - name: example.com
+      description: d
+      dnssecConfigState: off
+      visibility: public
+      record:
+        - name: www.example.com
+          type: A
+          ttl: 300
+          rrdatas: ["1.1.1.1"]
+        - name: lb.example.com
+          type: A
+          ttl: 300
+          computeAddress: lb
+  record:
+    - name: api.example.com
+      type: TXT
+      ttl: 60
+      dnsZone: example-com
+      rrdatas: [hello]
+YAML
+)
+render "$f"
+expect_count DNSManagedZone 1
+expect_count DNSRecordSet 3
+expect_line DNSRecordSet p1-www-example-com-a '  type: A'
+expect_line DNSRecordSet p1-www-example-com-a '    name: example-com'
+expect_line DNSRecordSet p1-lb-example-com-a '      kind: ComputeAddress'
+expect_line DNSRecordSet p1-api-example-com-txt '    name: example-com'
+expect_line DNSRecordSet p1-api-example-com-txt '      - "\"hello\""'
+ZONE='dns:
+  zone:
+    - name: example.com
+      description: d
+      dnssecConfigState: off
+      visibility: public
+      record:'
+expect_fail "$(values dns_nozone <<'YAML'
+projectName: p1
+dns:
+  zone:
+    - description: d
+YAML
+)" "dns.zone requires name"
+expect_fail "$(printf 'projectName: p1\n%s\n        - type: A\n          rrdatas: ["1.1.1.1"]\n' "$ZONE" | values dns_rec_noname)" "dns.zone example.com: every record requires name"
+expect_fail "$(printf 'projectName: p1\n%s\n        - name: www.example.com\n          rrdatas: ["1.1.1.1"]\n' "$ZONE" | values dns_rec_notype)" "dns.zone example.com: record www.example.com requires type"
+expect_fail "$(printf 'projectName: p1\n%s\n        - name: www.example.com\n          type: A\n          ttl: 300\n' "$ZONE" | values dns_rec_nodata)" "record www.example.com (A) requires rrdatas or computeAddress"
+expect_fail "$(values dns_top_nozone <<'YAML'
+projectName: p1
+dns:
+  record:
+    - name: www.example.com
+      type: A
+      rrdatas: ["1.1.1.1"]
+YAML
+)" "dns.record www.example.com (A) requires dnsZone"
+expect_fail "$(values dns_top_nodata <<'YAML'
+projectName: p1
+dns:
+  record:
+    - name: www.example.com
+      type: A
+      dnsZone: z
+YAML
+)" "dns.record www.example.com (A) requires rrdatas or computeAddress"
+expect_fail "$(values dns_top_notype <<'YAML'
+projectName: p1
+dns:
+  record:
+    - name: www.example.com
+      dnsZone: z
+      rrdatas: ["1.1.1.1"]
+YAML
+)" "dns.record www.example.com requires type"
+
+# ---------------------------------------------------------------------------
+case_ "externalSecrets: optional fields stay optional, required ones are checked"
+f=$(values es <<'YAML'
+projectName: p1
+externalSecrets:
+  - secretName: s1
+    secretStoreName: st
+    secretStoreKind: SecretStore
+    data:
+      - secretKey: a
+        remoteSecretKey: remote-a
+YAML
+)
+render "$f"
+# refreshInterval and secretCreationPolicy were never required: the operator defaults them.
+expect_doc ExternalSecret s1
+expect_line ExternalSecret s1 '        key: remote-a'
+expect_fail "$(values es_noname <<'YAML'
+projectName: p1
+externalSecrets:
+  - secretStoreName: st
+YAML
+)" "externalSecrets requires secretName"
+expect_fail "$(values es_nokey <<'YAML'
+projectName: p1
+externalSecrets:
+  - secretName: s1
+    data:
+      - remoteSecretKey: r
+YAML
+)" "externalSecrets s1: every data entry requires secretKey"
+expect_fail "$(values es_noremote <<'YAML'
+projectName: p1
+externalSecrets:
+  - secretName: s1
+    data:
+      - secretKey: a
+YAML
+)" "externalSecrets s1: data entry a requires remoteSecretKey"
+
+# ---------------------------------------------------------------------------
+case_ "example 10: network references use the chart-prefixed name exactly once"
+render "$CHART_DIR/examples/10-cloud-ids.yaml"
+expect_line ComputeAddress ex10-sample-ex10-ids-range '    name: ex10-sample-ex10-net'
+expect_line CloudIDSEndpoint ex10-sample-ex10-ids-endpoint '    name: ex10-sample-ex10-net'
+
+# ---------------------------------------------------------------------------
+case_ "example 05: the Slack channel reads the Secret that the ExternalSecret creates"
+render "$CHART_DIR/examples/05-monitoring-routing-and-compute.yaml"
+expect_doc ExternalSecret ex05-sample-slack-secret
+expect_line MonitoringNotificationChannel ex05-sample-ex05-slack '          name: ex05-sample-slack-secret'
+expect_line MonitoringNotificationChannel ex05-sample-ex05-slack '          key: auth-token'
+expect_line ExternalSecret ex05-sample-slack-secret '    - secretKey: auth-token'
+
+# ---------------------------------------------------------------------------
+case_ "notification channel: displayName is not rendered (the CRD has no such field)"
+f=$(values nc <<'YAML'
+projectName: p1
+monitoring:
+  - name: ""
+    notificationChannel:
+      - name: ch1
+        type: email
+        displayName: ignored
+        labels:
+          email_address: ops@example.com
+    alertPolicy:
+      - name: ap1
+        displayName: Kept on the alert policy
+        combiner: OR
+        conditions:
+          - displayName: Kept on the condition
+            conditionAbsent:
+              filter: 'metric.type = "x"'
+              duration: 60s
+YAML
+)
+render "$f"
+expect_doc MonitoringNotificationChannel p1-ch1
+expect_no_line MonitoringNotificationChannel p1-ch1 'displayName'
+expect_line MonitoringNotificationChannel p1-ch1 '  type: email'
+expect_line MonitoringAlertPolicy p1-ap1 '  displayName: "Kept on the alert policy"'
 
 # ---------------------------------------------------------------------------
 case_ "examples and defaults render, and every document parses"

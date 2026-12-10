@@ -178,18 +178,9 @@ spec:
   {{- if .retentionDays }}
   retentionDays: {{ .retentionDays }}
   {{- end }}
-{{- /* Views nested under a bucket take the bucket as bucketRef and inherit its parent and deletion policy. */}}
+{{- /* Views nested under a bucket take the bucket as bucketRef and inherit its parent and deletion policy. A bucket with no parent set is in this project. */}}
 {{- if .view }}
-{{- $parent := dict }}
-{{- if .billing }}
-{{- $_ := set $parent "billingAccountRef" (dict "external" .billing.accountId) }}
-{{- else if .organization }}
-{{- $_ := set $parent "organizationRef" (dict "external" (printf "organizations/%v" .organization.orgId)) }}
-{{- else if .folderRef }}
-{{- $_ := set $parent "folderRef" .folderRef }}
-{{- else if .projectRef }}
-{{- $_ := set $parent "projectRef" .projectRef }}
-{{- end }}
+{{- $parent := include "cnrm-chart.logBucketParent" (dict "projectName" $projectName "bucket" $bucket) | fromJson }}
 {{- range .view }}
 {{- include "cnrm-chart.logView" (dict "projectName" $projectName "allowResourceDeletion" $deletion "view" . "bucketLabel" $bucket.name "bucketRef" (dict "name" (printf "%s-%s" $projectName $bucket.name)) "parent" $parent "viewPath" (printf "%s/views/%s" (include "cnrm-chart.logBucketPath" (dict "projectName" $projectName "bucket" $bucket)) .name)) }}
 {{- end }}
@@ -245,6 +236,23 @@ spec:
 {{- end }}
 {{- end }}
 {{- $parent := dict "projectRef" .projectRef "folderRef" .folderRef "organizationRef" .organizationRef "billingAccountRef" .billingAccountRef }}
+{{- /* The LoggingLogView CRD requires one parent ref. With none set, use the bucket's own: from its path, from logging.logBucket, or this project for a bucket this chart names. A bucket in another namespace is left alone, because its project is not known here. */}}
+{{- if not (or .projectRef .folderRef .organizationRef .billingAccountRef) }}
+{{- $found := false }}
+{{- if and .bucketRef .bucketRef.external }}
+{{- $parent = include "cnrm-chart.logBucketPathParent" (dict "path" (trimSuffix "/" .bucketRef.external)) | fromJson }}
+{{- else if not (and .bucketRef .bucketRef.namespace) }}
+{{- range $.Values.logging.logBucket }}
+{{- if eq .name $bucketLabel }}
+{{- $found = true }}
+{{- $parent = include "cnrm-chart.logBucketParent" (dict "projectName" $projectName "bucket" .) | fromJson }}
+{{- end }}
+{{- end }}
+{{- if not $found }}
+{{- $parent = dict "projectRef" (dict "external" $projectName) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- include "cnrm-chart.logView" (dict "projectName" $projectName "allowResourceDeletion" $allowResourceDeletion "view" . "bucketLabel" $bucketLabel "bucketRef" $bucketRef "parent" $parent "viewPath" $viewPath) }}
 {{- end }}
 {{- end }}

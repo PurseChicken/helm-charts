@@ -1,0 +1,161 @@
+# ============================================================================
+# Example 9: Organization policy on a project
+# ============================================================================
+# One OrgPolicyPolicy per scenario. Pick the entries you need. The constraints and
+# value formats come from Google's list of organization policy constraints:
+# https://docs.cloud.google.com/organization-policy/reference/org-policy-constraints
+#
+#   1. Allow Claude structured outputs on Vertex AI (allowedValues, inherit the parent)
+#   2. Boolean constraint, enforced                 (enforce: true)
+#   3. Boolean constraint, exempt by tag            (conditional rule + enforce)
+#   4. List constraint, allow listed values        (allowedValues, value group)
+#   5. List constraint, deny everything             (denyAll)
+#   6. List constraint, allow everything            (allowAll, another project)
+#   7. Audit before enforcing                       (dryRunSpec only)
+#   8. Restore the constraint's default             (reset)
+#   9. Managed constraint with parameters           (enforce + parameters)
+#
+# Read this before applying anything here:
+#   - Every entry replaces the whole policy for that constraint on that project.
+#     Read what exists first, and carry its rules into the entry:
+#       gcloud org-policies describe <constraint> --project=<project>
+#     (add --effective to see what applies after inheritance).
+#   - Most of these block something that works today. Some boolean constraints
+#     are not retroactive, but a list constraint such as gcp.restrictServiceUsage
+#     can stop running services. Audit with dryRunSpec first (scenario 7) and read
+#     the violations before moving to spec.
+#   - The default deletion policy is "abandon": removing an entry leaves the
+#     policy in Google Cloud. To delete the policy, set allowResourceDeletion: true
+#     on the entry, apply, then remove it. Once it is gone the constraint is back
+#     to its default.
+#   - The Config Connector service account needs roles/orgpolicy.policyAdmin on the
+#     parent, and orgpolicy.googleapis.com has to be enabled on the project Config
+#     Connector bills.
+#
+# Folder and organization parents work the same way, with folderRef or
+# organizationRef in place of projectRef. Those are normally managed outside this
+# chart, so they are not shown as active entries here.
+#
+# Generic placeholders: replace "ex09-sample", "ex09-sandbox", the models, the tag,
+# and the domains with your own.
+# ============================================================================
+
+projectName: ex09-sample
+
+orgPolicy:
+  # 1. Allow Claude structured outputs on Vertex AI.
+  #    For a project in an organization, Vertex AI denies partner model features
+  #    (structured_outputs, web_search) until a policy allows them. A request that uses a
+  #    denied feature fails with 400 FAILED_PRECONDITION. Requests that use no such feature
+  #    are not affected. The constraint takes only allowedValues, allowAll, and denyAll.
+  #    One entry per model and feature. publishers/anthropic would allow every feature of
+  #    every Claude model, web_search included. Check model ids in Model Garden.
+  #    inheritFromParent: true keeps what the parent allows. Unset, the policy becomes the
+  #    root and the parent's entries stop applying.
+  #    Related constraints, set separately: vertexai.allowedModels decides which models can
+  #    be used at all. By default every model is allowed, but once it has a policy, a model
+  #    missing from its list is blocked.
+  #    This only enables the feature. It does not check what a JSON schema holds, so keep
+  #    customer data out of schemas sent to a model provider.
+  - constraint: vertexai.allowedPartnerModelFeatures
+    spec:
+      inheritFromParent: true
+      rules:
+        - values:
+            allowedValues:
+              - publishers/anthropic/models/claude-opus-5-5:structured_outputs
+              - publishers/anthropic/models/claude-sonnet-5-5:structured_outputs
+
+  # 2. Boolean constraint, enforced. The constraint name has no "constraints/" prefix here,
+  #    and either form is accepted. For a boolean constraint, enforce: true turns it on and
+  #    enforce: false lets anything through. inheritFromParent does not apply.
+  - constraint: compute.disableSerialPortAccess
+    spec:
+      rules:
+        - enforce: true
+
+  - constraint: compute.requireOsLogin
+    spec:
+      rules:
+        - enforce: true
+
+  # 3. Boolean constraint with an exemption by tag. A boolean policy needs exactly one rule
+  #    without a condition, and every conditional rule sets enforce to the opposite. The
+  #    condition accepts only tag matches, in the form ORGANIZATION_ID/TAG_KEY. Resources
+  #    tagged environment=sandbox are exempt here.
+  - constraint: storage.uniformBucketLevelAccess
+    spec:
+      rules:
+        - enforce: false
+          condition:
+            expression: resource.matchTag('123456789012/environment', 'sandbox')
+            title: Sandbox exempt
+            description: Buckets tagged environment=sandbox may use ACLs
+        - enforce: true
+
+  # 4. List constraint, allow listed values. "in:" is a value group curated by Google, so one
+  #    entry covers every location in the US. "is:" (the default) names one value.
+  #    inheritFromParent: false makes this policy the root, so only these values apply.
+  #    Set it to true to add to what the parent already allows.
+  - constraint: gcp.resourceLocations
+    spec:
+      inheritFromParent: false
+      rules:
+        - values:
+            allowedValues:
+              - in:us-locations
+
+  # 5. List constraint, deny everything. No VM in the project can have an external IPv4
+  #    address. To allow a few instead, list them under values.allowedValues as
+  #    projects/PROJECT_ID/zones/ZONE/instances/INSTANCE.
+  - constraint: compute.vmExternalIpAccess
+    spec:
+      rules:
+        - denyAll: true
+
+  # 6. List constraint, allow everything, on another project. This lifts a denial set above
+  #    the project, for a sandbox for example. inheritFromParent: false stops the parent's
+  #    rules from applying. name keeps the Kubernetes name unique, because the constraint is
+  #    the same one as scenario 5. projectRef.external is the bare project ID.
+  - name: sandbox-vm-external-ip
+    constraint: compute.vmExternalIpAccess
+    projectRef:
+      external: ex09-sandbox
+    spec:
+      inheritFromParent: false
+      rules:
+        - allowAll: true
+
+  # 7. Audit before enforcing. dryRunSpec takes the same fields as spec, logs what the policy
+  #    would have blocked, and blocks nothing. This restricts the services the project can
+  #    use. Read the audit logs, then move the block into spec. Constraints that support
+  #    dry-run are marked in Google's constraint list.
+  - constraint: gcp.restrictServiceUsage
+    dryRunSpec:
+      inheritFromParent: false
+      rules:
+        - values:
+            allowedValues:
+              - compute.googleapis.com
+              - storage.googleapis.com
+              - aiplatform.googleapis.com
+
+  # 8. Restore the constraint's default on another project. reset: true ignores the policies
+  #    above and returns to Google's default for the constraint. It needs empty rules and
+  #    inheritFromParent unset or false. It works for list and boolean constraints.
+  - constraint: sql.restrictPublicIp
+    projectRef:
+      external: ex09-sandbox
+    spec:
+      reset: true
+
+  # 9. Managed constraint with parameters. Constraints named *.managed.* take their values in
+  #    parameters next to enforce: true. Each constraint documents the keys it reads. The chart
+  #    accepts every parameter key the OrgPolicyPolicy resource has.
+  - constraint: essentialcontacts.managed.allowedContactDomains
+    spec:
+      rules:
+        - enforce: true
+          parameters:
+            allowedDomains:
+              - "@example.com"

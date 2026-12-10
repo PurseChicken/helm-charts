@@ -3,10 +3,14 @@
 # ============================================================================
 # Self-contained sample that exercises chart paths for:
 #   - monitoring[].uptimeCheckConfig (MonitoringUptimeCheckConfig)
+#   - monitoring[].notificationChannel (Slack) with its token from externalSecrets (ExternalSecret)
 #   - computeRoute (ComputeRoute)
 #   - computeRouter + computeRouterNat (ComputeRouter + ComputeRouterNAT)
 #   - computeResourcePolicy + computeDisk (snapshot schedule policy on a zonal disk)
 #   - computeInstance (ComputeInstance; spec matches CNRM — copy from docs as needed)
+#
+# externalSecrets needs the External Secrets Operator in the cluster and a store that can
+# read the remote key. The chart creates only the ExternalSecret, not the store or the key.
 #
 # Values are generic placeholders. Replace project_id / hosts / refs for real use.
 # ============================================================================
@@ -64,6 +68,24 @@ computeRoute:
 # ============================================================================
 monitoring:
   - name: ""
+    # The Slack token comes from a Kubernetes Secret, filled by the ExternalSecret below.
+    # secretKeyRef.name is the Secret name exactly as written in externalSecrets
+    # (the chart does not add the project prefix), and the Secret has to be in the same
+    # namespace as this channel.
+    notificationChannel:
+      - name: "ex05-slack"
+        type: "slack"
+        labels:
+          channel_name: "#example-alerts"
+          team: "ExampleOrg"
+        sensitiveLabels:
+          authToken:
+            valueFrom:
+              secretKeyRef:
+                name: ex05-sample-slack-secret
+                key: auth-token
+        description: "Sends notifications to Slack"
+        enabled: true
     uptimeCheckConfig:
       - name: "ex05-uptime"
         displayName: "Example uptime check (non-production)"
@@ -77,6 +99,23 @@ monitoring:
         httpCheck:
           useSsl: true
           path: "/"
+
+# ============================================================================
+# Secret for the Slack channel (External Secrets Operator)
+# ============================================================================
+# secretName becomes the Kubernetes Secret name and has to be unique in the namespace, so
+# it carries the project prefix. refreshInterval and secretCreationPolicy are optional and
+# the operator supplies a default. secretKey is the key inside the Secret, and
+# remoteSecretKey is the name in the store.
+externalSecrets:
+  - secretName: ex05-sample-slack-secret
+    refreshInterval: 1h
+    secretStoreName: gcp-store
+    secretStoreKind: ClusterSecretStore
+    secretCreationPolicy: Owner
+    data:
+      - secretKey: auth-token
+        remoteSecretKey: slack-auth-token
 
 # ============================================================================
 # Snapshot schedule policy and zonal data disk

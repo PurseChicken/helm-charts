@@ -174,6 +174,22 @@ jobs:
             done
           fi
 
+      - name: Run Chart Render Tests
+        run: |
+          if [ -f "charts/${{ matrix.chart }}/tests/run.sh" ]; then
+            bash "charts/${{ matrix.chart }}/tests/run.sh"
+          fi
+
+      - name: Validate Rendered Resources Against CRDs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f "charts/${{ matrix.chart }}/tests/validate-crds.py" ]; then
+            python3 -m venv "$RUNNER_TEMP/crd-venv"
+            "$RUNNER_TEMP/crd-venv/bin/pip" install --quiet -r "charts/${{ matrix.chart }}/tests/requirements.txt"
+            "$RUNNER_TEMP/crd-venv/bin/python" "charts/${{ matrix.chart }}/tests/validate-crds.py"
+          fi
+
   bump-versions:
     needs: [discover-charts, lint-and-validate]
     if: needs.discover-charts.outputs.charts != '[]'

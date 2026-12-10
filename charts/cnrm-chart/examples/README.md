@@ -130,6 +130,7 @@ This directory contains example values files demonstrating different deployment 
 - `computeRouter` + `computeRouterNat` — NAT on a regional Cloud Router
 - `computeResourcePolicy` + `computeDisk` — daily snapshot schedule attached to a zonal disk
 - `computeInstance` — full CNRM [`spec`](https://cloud.google.com/config-connector/docs/reference/resource-docs/compute/computeinstance) under `spec:` (boot disk from image, NIC on chart-created subnet)
+- `monitoring[].notificationChannel` (Slack) with `sensitiveLabels` reading a Secret that `externalSecrets` fills from a secret store
 
 **When to Use:**
 - Regression testing / `helm template -f examples/...` coverage for these value paths
@@ -138,6 +139,7 @@ This directory contains example values files demonstrating different deployment 
 **Key Patterns Demonstrated:**
 - Prefixed Kubernetes names for refs (e.g. subnetwork `ex05-sample-ex05-subnet` for `subnetworkRef.name`)
 - Generic placeholders (`example.invalid`, `ex05-sample`) — replace for real endpoints and projects
+- `externalSecrets` creates only the `ExternalSecret`: the External Secrets Operator and the store must already exist. `secretKeyRef.name` is the Secret name exactly as written (no project prefix), in the same namespace as the channel. `refreshInterval` and `secretCreationPolicy` are optional, while `secretName` and each data entry's `secretKey` and `remoteSecretKey` are required
 
 ---
 
@@ -187,6 +189,49 @@ This directory contains example values files demonstrating different deployment 
 - Restricted fields are a `gcloud` step that the chart cannot express (see the comments in the file)
 - Rollback by pointing the sink back at the global `_Default` bucket
 - Setting the `_Default` sink's `filter` explicitly
+
+---
+
+### 9. Organization policy (`09-org-policy.yaml`)
+
+**Use Case:** Pick-and-choose `orgPolicy` entries, starting with allowing Claude structured outputs on Vertex AI.
+
+**Features:**
+- `vertexai.allowedPartnerModelFeatures` with one `structured_outputs` entry per model and `inheritFromParent: true`
+- Boolean constraints: `enforce: true`, and a tag-conditional exemption
+- List constraints: `allowedValues` with a value group (`in:us-locations`), `denyAll`, `allowAll`
+- `dryRunSpec` to audit before enforcing, and `reset` to restore a default
+- A managed constraint with `parameters`
+- `projectRef` and `name` to set the same constraint on more than one project
+
+**When to Use:**
+- A project in an organization needs structured outputs, which the constraint denies by default
+- Starting point for a baseline of project policies
+- Regression testing for the `orgPolicy` value paths
+
+**Key Patterns Demonstrated:**
+- Every entry replaces the whole policy for its constraint, so read the existing one first
+- Audit with `dryRunSpec` before moving a restrictive list into `spec`
+- `abandon` deletion policy: removing an entry leaves the policy in place
+- Placeholders only (`ex09-sample`, `ex09-sandbox`, models, tag, and domains). Replace them with your own
+
+---
+
+### 10. Cloud IDS (`10-cloud-ids.yaml`)
+
+**Use Case:** A Cloud IDS endpoint that inspects traffic on a VPC network.
+
+**Features:**
+- `ids` with a local network (`networkRefName`), a commented Shared VPC alternative (`sharedVpc`), `severity`, a zone `location`, and `threatExceptions`
+- The private services access Cloud IDS needs: a `VPC_PEERING` `staticIp` range and an `snc` connection
+
+**When to Use:**
+- Threat detection on a network (Cloud IDS is billed for every hour an endpoint exists)
+
+**Key Patterns Demonstrated:**
+- Cloud IDS only inspects mirrored traffic, and packet mirroring is not part of this chart
+- Network references take the short name (`ex10-net`). The chart adds the project prefix, so a name that already has it gets it twice
+- Placeholders only (`ex10-sample` and the threat ids). Replace them with your own
 
 ---
 
@@ -240,8 +285,18 @@ helm template test-release . -f examples/07-iam-pubsub-logging-and-assets.yaml
 # Test example 8 (regional log bucket, views, _Default sink)
 helm template test-release . -f examples/08-regional-log-bucket-and-views.yaml
 
-# Render tests for the logging, views, and members paths
+# Test example 9 (organization policy)
+helm template test-release . -f examples/09-org-policy.yaml
+
+# Test example 10 (Cloud IDS)
+helm template test-release . -f examples/10-cloud-ids.yaml
+
+# Render tests, including every example
 tests/run.sh
+
+# Check every rendered resource against the Config Connector CRDs (needs network access,
+# and `pip install -r tests/requirements.txt` in a virtual environment)
+python3 tests/validate-crds.py
 ```
 
 ## Customization

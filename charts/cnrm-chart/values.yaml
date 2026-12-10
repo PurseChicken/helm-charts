@@ -1020,6 +1020,120 @@
 #             srcIpRanges:
 #               - '*'
 
+# # Organization Policy on this project (or a folder or organization).
+# # https://cloud.google.com/config-connector/docs/reference/resource-docs/orgpolicy/orgpolicypolicy
+# #
+# # The parent defaults to this chart's project. Org-wide policy normally lives
+# # outside this chart, so a project policy is the intended use. folderRef and
+# # organizationRef are there for completeness.
+# #
+# # Scenarios (Vertex AI structured outputs, boolean, tag exemption, value groups, denyAll/allowAll, dry run, reset,
+# # managed constraints) are in examples/09-org-policy.yaml.
+# #
+# # Important Notes:
+# # - Config Connector replaces the whole policy at the parent. Any rule the policy
+# #   already has (set in the console or with gcloud) and that is not listed here is
+# #   removed. Copy them from `gcloud org-policies describe <constraint> --project=<id>`.
+# # - inheritFromParent is passed through as written. Unset means false for the API, so
+# #   the policy then becomes the root and the parent's rules no longer apply.
+# #   Set it to true to add to what the parent allows.
+# # - The default deletion policy is "abandon". With allowResourceDeletion: true,
+# #   removing the entry deletes the policy and the constraint goes back to its default.
+# # - The Config Connector service account needs roles/orgpolicy.policyAdmin on the parent,
+# #   and orgpolicy.googleapis.com has to be enabled on the project Config Connector bills.
+# orgPolicy:
+#   # Allow structured outputs for the Claude models in use on Vertex AI. The constraint
+#   # denies partner model features by default and accepts only allowedValues, allowAll,
+#   # and denyAll. Use one entry per model and feature. publishers/anthropic would also
+#   # allow every other feature (web_search included). Check model ids in Model Garden.
+#   - constraint: vertexai.allowedPartnerModelFeatures  # "constraints/" prefix is also accepted
+#     # Kubernetes name suffix (<projectID>-<name>). Defaults to the constraint, sanitized.
+#     # Set it to declare one constraint on more than one parent.
+#     # name: vertexai-allowedpartnermodelfeatures
+#     # The OrgPolicyPolicy name in GCP. Defaults to the constraint, which is correct for
+#     # Google-managed and custom constraints.
+#     # resourceID: vertexai.allowedPartnerModelFeatures
+#     # add custom annotations to this resource? (not deletion-policy or project-id)
+#     # customAnnotations:
+#     #   abc: "1234567890"
+#     # Overrides the chart-level allowResourceDeletion for this policy.
+#     # allowResourceDeletion: true
+#     #
+#     # Parent. Set at most one. Defaults to this chart's project (the bare project ID).
+#     # projectRef:
+#     #   external: other-project-id   # the project ID, when not managed by Config Connector
+#     #   # name: other-project        # OR the name of a Project resource
+#     #   # namespace: other-namespace
+#     #   # kind: Project
+#     # folderRef:
+#     #   external: "8675309"          # a folder not managed by Config Connector
+#     #   # name: my-folder            # OR the name of a Folder resource
+#     #   # namespace: other-namespace
+#     # organizationRef:
+#     #   external: "1234567890"       # required, external only
+#     #
+#     # At least one of spec and dryRunSpec is required. Both take the same fields.
+#     # dryRunSpec is audit-only: it logs what the policy would have blocked, and enforces nothing.
+#     spec:
+#       # List constraints only. true adds the parent's rules to this policy's rules.
+#       inheritFromParent: true
+#       # Drops the policies above and restores the constraint's default. Needs empty rules
+#       # and inheritFromParent unset or false. List or boolean constraints.
+#       # reset: false
+#       rules:
+#         # A rule sets at most one of values, allowAll, denyAll, enforce.
+#         # values, allowAll, and denyAll are for list constraints. enforce is for boolean ones.
+#         - values:
+#             allowedValues:
+#               - publishers/anthropic/models/claude-opus-5-5:structured_outputs
+#               - publishers/anthropic/models/claude-sonnet-5-5:structured_outputs
+#             # deniedValues: []
+#           # allowAll: true
+#           # denyAll: true
+#           # enforce: true
+#           #
+#           # Limit the rule to resources with a matching tag. Boolean constraints need one
+#           # rule without a condition, and conditional rules set enforce to the opposite.
+#           # condition:
+#           #   expression: resource.matchTag('123456789/environment', 'prod')  # required
+#           #   title: Prod only
+#           #   description: Applies to resources tagged environment=prod
+#           #   location: values.yaml
+#           #
+#           # Managed constraints only (names ending in .managed.*). Each key holds the type
+#           # shown. A key outside this list fails the render.
+#           # parameters:
+#           #   allowAnyGKEPath: true                          # boolean
+#           #   allowPaths: []                                 # list of strings
+#           #   allowedAWSAccountIDs: []
+#           #   allowedDataSources: []
+#           #   allowedDomains: ["@example.com"]
+#           #   allowedEgressFQDNs: []
+#           #   allowedEncryptions: []
+#           #   allowedMemberSubjects: []
+#           #   allowedParents: []
+#           #   allowedPreviewFeatures: []
+#           #   allowedPrincipalSets: []
+#           #   allowedProviders: []
+#           #   allowedRetentionDurationSeconds: 3600          # integer
+#           #   allowedRetentionPeriods: []
+#           #   allowedSchemes: []
+#           #   allowedServiceList: []
+#           #   allowedServices: []
+#           #   defaultAWSProvider: ""                         # string
+#           #   defaultXMLServiceProvider: ""                  # string
+#           #   deniedEditions: []
+#           #   enforcedProjects: []
+#           #   minimumDestroyScheduleDurationInDays: 7        # integer
+#           #   nonFIPSMachineTypes: []
+#     # Try a change first, then move it into spec:
+#     # dryRunSpec:
+#     #   inheritFromParent: true
+#     #   rules:
+#     #     - values:
+#     #         allowedValues:
+#     #           - publishers/anthropic/models/claude-opus-5-5:structured_outputs
+
 # ============================================================================
 # OBSERVABILITY
 # ============================================================================
@@ -1045,14 +1159,13 @@
 #         enabled: true
 #       - name: "slack-alerts"
 #         type: "slack"
-#         displayName: "My Slacker"
 #         labels:
 #           # toYaml
 #           channel_name: "#my-slack-channel"
 #           team: "MyOrg"
 #         sensitiveLabels:
-#           # toYaml
-#           auth_token:
+#           # toYaml. The field is authToken (camelCase), as in the CRD.
+#           authToken:
 #             valueFrom:
 #               secretKeyRef:
 #                 name: my-unique-global-project-slack-secret
@@ -1443,7 +1556,7 @@
 # ============================================================================
 
 # # Create Secrets using external-secrets operator.
-# # This is likely only useful here if you need to use a secret in a manifest. E.G. A Slack auth_token in a notification channel.
+# # This is likely only useful here if you need to use a secret in a manifest. E.G. A Slack authToken in a notification channel.
 # # Requires https://external-secrets.io/latest/ to be installed.
 # externalSecrets:
 #     # Name must be unique across all infrastructure deployments
