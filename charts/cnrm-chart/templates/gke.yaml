@@ -15,7 +15,7 @@ metadata:
 spec:
   resourceID: {{ .clusterName }}
   location: {{ .clusterLocation }}
-  initialNodeCount: 1
+  initialNodeCount: {{ if hasKey . "initialNodeCount" }}{{ .initialNodeCount }}{{ else }}1{{ end }}
   workloadIdentityConfig:
     workloadPool: {{ $projectName }}.svc.id.goog
   {{- include "cnrm-chart.validateNetworkRefs" . }}

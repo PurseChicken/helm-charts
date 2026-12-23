@@ -301,6 +301,9 @@
 #     #   # subnetworkRegion: "us-east1"
 #     #   # Optional: Override host project for this cluster only
 #     #   # hostProject: "different-host-project"
+#     # Optional (default 1). Immutable, so to take over an existing cluster set the live value:
+#     # gcloud container clusters describe <name> --format='value(initialNodeCount)' (empty means 0).
+#     # initialNodeCount: 0
 #     servicesSecondaryRangeName: "services"
 #     clusterSecondaryRangeName: "pods"
 #     # Leave out clusterAutoscaling if you don't want to configure.

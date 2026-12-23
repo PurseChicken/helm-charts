@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `k8s[].initialNodeCount` sets the cluster's `initialNodeCount` (default `1`, unchanged). It is immutable, so taking over an existing cluster needs the live value. Clusters without one report `0`, and rendering `1` fails with an immutable field error.
+
 ## [v1.12.0] - 2026-12-10
 
 ### Changed
